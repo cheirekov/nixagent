@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}
+<title>nixagent</title>
+<style>
+:root { color-scheme: light dark; --line: #8884; --bad: #c62828; --good: #2e7d32; }
+@media (prefers-color-scheme: dark) { :root { --bad: #ef8783; --good: #81c784; } }
+body { font: 15px/1.45 system-ui, sans-serif; max-width: 1200px; margin: 0 auto; padding: 1rem; }
+header { display: flex; flex-wrap: wrap; gap: .5rem 1.2rem; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: .7rem; margin-bottom: 1rem; }
+header a[aria-current] { font-weight: 700; text-decoration: none; color: inherit; }
+header form { margin-left: auto; }
+input { font: inherit; padding: .2rem .5rem; }
+h1 { font-size: 1.3rem; } h2 { font-size: 1.1rem; margin: 1.6rem 0 .6rem; }
+h3 { font-size: 1.05rem; margin: 0 0 .5rem; display: flex; justify-content: space-between; gap: .5rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 1rem; }
+section { border: 1px solid var(--line); border-radius: 8px; padding: 1rem; }
+.on { color: var(--good); } .off, .bad { color: var(--bad); } .dim { opacity: .7; }
+.id { font-family: ui-monospace, monospace; font-size: .85em; overflow-wrap: anywhere; }
+dl { display: grid; grid-template-columns: 7.5rem 1fr; gap: .2rem .6rem; margin: 0; }
+dt { opacity: .7; } dd { margin: 0; overflow-wrap: anywhere; }
+meter { width: 100%; }
+ul.alarms { margin: 0 0 .7rem; padding: .5rem .5rem .5rem 1.6rem; border-left: 4px solid var(--bad); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; } th, td { text-align: left; padding: .25rem .7rem .25rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+summary { cursor: pointer; font-size: 1.1rem; font-weight: 600; margin: 1.2rem 0 .4rem; }
+svg { width: 100%; height: 80px; display: block; border-bottom: 1px solid var(--line); }
+polyline { fill: none; stroke: currentColor; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+</style>
+</head>
+<body>
+<header>
+<a href="/"{{if eq .Part "machines"}} aria-current="page"{{end}}>Машини</a>
+<a href="/relays"{{if eq .Part "relays"}} aria-current="page"{{end}}>Relay</a>
+<a href="/pending"{{if eq .Part "pending"}} aria-current="page"{{end}}>Чакащи{{if .Waiting}} ({{len .Waiting}}){{end}}</a>
+<form action="/"><input type="search" name="q" value="{{.Query}}" aria-label="Търсене" placeholder="име, IP, пакет, услуга"></form>
+<span class="dim">{{.Now}}</span>
+</header>
+<main>
+{{if eq .Part "machines"}}{{template "machines" .}}{{end}}
+{{if eq .Part "machine"}}{{template "machine" .}}{{end}}
+{{if eq .Part "relays"}}{{template "relays" .}}{{end}}
+{{if eq .Part "pending"}}{{template "pending" .}}{{end}}
+</main>
+</body>
+</html>
+
+{{define "state"}}{{if .}}<span class="on">на линия</span>{{else}}<span class="off">без връзка</span>{{end}}{{end}}
+
+{{define "measures"}}{{$r := .Report}}
+<dt>Обади се</dt><dd>преди {{ago .Seen}}{{if $r.Activity}}, изпълнява {{$r.Activity}}{{end}}</dd>
+{{if not $r.MonitorUnavailable}}
+<dt>Натоварване</dt><dd>{{load $r}}</dd>
+<dt>Памет</dt><dd><meter min="0" max="100" high="85" value="{{used $r.MemAvailable $r.MemTotal}}"></meter>{{bytes $r.MemAvailable}} свободни от {{bytes $r.MemTotal}}</dd>
+{{range $r.Disks}}<dt>Диск {{.Mount}}</dt><dd><meter min="0" max="100" high="85" value="{{used .Free .Total}}"></meter>{{bytes .Free}} свободни от {{bytes .Total}}</dd>{{end}}
+{{if $r.TempC}}<dt>Температура</dt><dd>{{printf "%.0f" $r.TempC}} °C</dd>{{end}}
+<dt>Работи от</dt><dd>{{up $r.Uptime}}</dd>
+{{end}}
+<dt>Версия</dt><dd>{{short $r.System}}{{if $r.Revision}}, {{$r.Revision}}{{end}}</dd>
+{{end}}
+
+{{define "machines"}}
+{{if .Query}}<h1>Търсене на „{{.Query}}“</h1>
+<div class="scroll"><table><tr><th>Машина</th><th>Съвпадение</th></tr>
+{{range .Hits}}<tr><td><a href="/machine/{{.Machine.ID}}">{{.Machine.Ref}}</a></td><td>{{.What}}</td></tr>{{else}}<tr><td colspan="2">Няма съвпадения.</td></tr>{{end}}</table></div>
+<p class="dim">Пакетите са само пряко инсталираните. Библиотека, която идва с друг пакет, не се показва тук.</p>
+{{else}}
+{{range .Groups}}
+<h2>{{if .Tenant}}{{.Tenant}}{{else}}Без клиент{{end}} <span class="dim">{{.Online}} от {{len .Cards}} на линия{{if .Alarms}}, {{.Alarms}} с аларма{{end}}</span></h2>
+<div class="cards">{{range .Cards}}
+<section>
+<h3><a href="/machine/{{.Machine.ID}}">{{.Machine.Name}}</a>{{template "state" .Online}}</h3>
+{{if .Alarms}}<ul class="alarms">{{range .Alarms}}<li>{{.}}</li>{{end}}</ul>{{end}}
+<dl>
+<dt>ID</dt><dd class="id">{{.Machine.Short}}</dd>
+{{with .Addresses}}<dt>Адреси</dt><dd>{{join .}}</dd>{{end}}
+{{with .VPNs}}<dt>VPN</dt><dd>{{join .}}</dd>{{end}}
+{{if not .Status.Seen.IsZero}}{{template "measures" .Status}}{{end}}
+</dl>
+</section>{{end}}</div>
+{{else}}<p>Още няма машини. Започнете с <code>nixagentctl join-code</code> или <code>nixagentctl pack</code>.</p>{{end}}
+{{end}}{{end}}
+
+{{define "machine"}}{{$r := .V.Status.Report}}{{$id := .V.Machine.ID}}
+<h1>{{.V.Machine.Ref}} {{template "state" .V.Online}}</h1>
+{{if .V.Alarms}}<ul class="alarms">{{range .V.Alarms}}<li>{{.}}</li>{{end}}</ul>{{end}}
+<div class="cards">
+<section><h3>Идентичност</h3><dl>
+<dt>ID</dt><dd class="id">{{$id}}</dd>
+<dt>Клиент</dt><dd>{{if .V.Machine.Tenant}}{{.V.Machine.Tenant}}{{else}}няма{{end}}</dd>
+<dt>Hostname</dt><dd>{{$r.Hostname}}</dd>
+<dt>Проект</dt><dd>{{.V.Machine.Project}}</dd>
+<dt>Регистрирана</dt><dd>{{if .V.Machine.Enrolled.IsZero}}още не{{else}}{{when .V.Machine.Enrolled}}, поред {{.V.Machine.Epoch}}{{end}}</dd>
+<dt>Система</dt><dd>{{$r.OS}}, ядро {{$r.Kernel}}</dd>
+<dt>Агент</dt><dd>{{$r.AgentVersion}}, позволява {{join $r.Capabilities}}</dd>
+<dt>Връзка през (по данни на машината)</dt><dd>{{if .Through}}{{join .Through}}{{else}}неизвестно{{end}}</dd>
+{{if and $r.Staged (ne $r.Staged $r.System)}}<dt>Свалена</dt><dd>издание {{$r.StagedRelease}}, {{short $r.Staged}}</dd>{{end}}
+</dl></section>
+<section><h3>Състояние</h3><dl>{{if not .V.Status.Seen.IsZero}}{{template "measures" .V.Status}}{{end}}</dl></section>
+</div>
+
+<h2>История <span class="dim"><a href="?period=24h">24 часа</a> <a href="?period=7d">7 дни</a> <a href="?period=30d">30 дни</a></span></h2>
+{{if .Charts}}<div class="cards">{{range .Charts}}<section><h3>{{.Title}} <span>{{.Now}}</span></h3>
+<svg viewBox="0 0 600 80" preserveAspectRatio="none" role="img" aria-label="{{.Title}}, от {{.Low}} до {{.High}}">{{range .Lines}}<polyline points="{{.}}"/>{{end}}</svg>
+<span class="dim">от {{.Low}} до {{.High}}</span></section>{{end}}</div>
+<p class="dim">Избран период {{.Period}}. Прекъсната линия значи, че няма отчети, например докато управлението е изключено.</p>
+{{else}}<p>Няма измервания за периода {{.Period}}.</p>{{end}}
+
+{{if not .Inv}}<h2>Мрежа, услуги и пакети</h2><p>Машината не изпраща тези данни. Нужен е по-нов агент и включена настройка <code>services.nixagent.inventory</code>.</p>
+{{else}}{{with .Inv}}
+{{if .Unavailable}}<p class="bad">Не можаха да се прочетат {{join .Unavailable}}.</p>{{end}}
+<h2>Мрежа <span class="dim">получено преди {{ago $.Received}}</span></h2>
+<div class="scroll"><table><tr><th>Интерфейс</th><th>Вид</th><th>Адреси</th><th>MAC</th><th>MTU</th></tr>
+{{range .Network.Interfaces}}<tr><td>{{.Name}}{{if not .Up}} <span class="dim">изключен</span>{{end}}</td><td>{{.Kind}}</td><td>{{range .Addrs}}{{.}}<br>{{end}}</td><td class="id">{{.MAC}}</td><td>{{.MTU}}</td></tr>{{end}}</table></div>
+<p>DNS {{if .Network.DNS}}{{join .Network.DNS}}{{else}}няма{{end}}</p>
+<h2>VPN</h2>
+{{if .Network.VPNs}}<div class="scroll"><table><tr><th>Име</th><th>Вид</th><th>Състояние</th><th>Интерфейс</th><th>Услуга</th></tr>
+{{range .Network.VPNs}}<tr><td>{{.Name}}</td><td>{{.Kind}}</td><td>{{if .Active}}<span class="on">работи</span>{{else}}спрян{{end}}</td><td>{{.Interface}}</td><td>{{.Service}}</td></tr>{{end}}</table></div>{{else}}<p>Няма открит VPN.</p>{{end}}
+<details><summary>Маршрути ({{len .Network.Routes}})</summary><div class="scroll"><table><tr><th>Към</th><th>През</th><th>Интерфейс</th><th>Метрика</th></tr>
+{{range .Network.Routes}}<tr><td>{{.Dest}}</td><td>{{.Gateway}}</td><td>{{.Interface}}</td><td>{{.Metric}}</td></tr>{{end}}</table></div></details>
+<details><summary>Отворени портове ({{len .Network.Listeners}})</summary><p class="dim">Слушащи програми. Защитната стена може да ги спира отвън.</p><div class="scroll"><table><tr><th>Порт</th><th>Протокол</th><th>Адрес</th><th>Потребител</th></tr>
+{{range .Network.Listeners}}<tr><td>{{.Port}}</td><td>{{.Proto}}</td><td>{{.Addr}}</td><td>{{.User}}</td></tr>{{end}}</table></div></details>
+<details open><summary>Услуги ({{len .Services}})</summary><div class="scroll"><table><tr><th>Услуга</th><th>Състояние</th><th>При старт</th><th>Потребител</th><th>Рестарт</th></tr>
+{{range .Services}}<tr><td>{{.Name}}<br><span class="dim">{{.Description}}</span></td><td{{if eq .Active "failed"}} class="bad"{{end}}>{{.Active}} ({{.Sub}})</td><td>{{.Enabled}}</td><td>{{.User}}</td><td>{{.Restart}}{{if .Restarts}}, {{.Restarts}} пъти{{end}}</td></tr>{{end}}</table></div></details>
+<details><summary>Пряко инсталирани пакети ({{len .Packages}})</summary><div class="scroll"><table><tr><th>Пакет</th><th>Версия</th></tr>
+{{range .Packages}}<tr><td>{{.Name}}</td><td>{{.Version}}</td></tr>{{end}}</table></div></details>
+{{end}}{{end}}
+
+<h2>Последни задачи</h2>
+{{if .Results}}<div class="scroll"><table><tr><th>Номер</th><th>Кога</th><th>Задача</th><th>Резултат</th></tr>
+{{range .Results}}<tr><td>{{.Seq}}</td><td>{{when .Time}}</td><td>{{.Action}}</td><td>{{.Status}}{{if .Message}}, {{.Message}}{{end}}</td></tr>{{end}}</table></div>{{else}}<p>Няма задачи.</p>{{end}}
+{{end}}
+
+{{define "relays"}}
+<h1>Relay сървъри</h1>
+<p class="dim">Relay пренася шифрования трафик между машините и управлението. Съдържанието не се вижда нито там, нито тук. Проверката е от този компютър.</p>
+<div class="cards">{{range .Relays}}{{$status := .Status}}
+<section><h3>{{if .Name}}{{.Name}}{{else}}Без име{{end}}</h3>
+{{if .Note}}<p>{{.Note}}</p>{{end}}
+<dl>{{range $a := .Addresses}}<dt class="id">{{$a}}</dt><dd>{{with index $status $a}}{{if .Checked.IsZero}}още не е проверен{{else if .Stale}}<span class="dim">няма актуална проверка, последно преди {{ago .Checked}}</span>{{else if .LastError}}<span class="off">не отговаря</span>, {{.LastError}}{{if not .LastSuccess.IsZero}}, последно преди {{ago .LastSuccess}}{{end}}{{else}}<span class="on">отговаря</span> за {{.LatencyMS}} ms{{if .Connected}}, управлението е свързано{{else if .ConnectionsIncomplete}}, непълна проверка на връзките{{end}}{{end}}{{else}}още не е проверен{{end}}</dd>{{end}}
+<dt>Машини, съобщили TCP връзка с адреса</dt><dd>{{range $i, $m := .Users}}{{if $i}}, {{end}}<a href="/machine/{{$m.ID}}">{{$m.Ref}}</a>{{else}}няма данни за свързани машини{{end}}</dd>
+{{if .Host}}<dt>Агент</dt><dd><a href="/machine/{{.Host.ID}}">{{.Host.Ref}}</a></dd>{{end}}
+{{with .Traffic}}{{template "traffic" .}}{{else}}<dt>Трафик</dt><dd>Няма отчет от посочената машина.{{if not .MachineID}} Задайте <code>--machine</code> при relay add.{{end}}</dd>{{end}}
+</dl></section>
+{{else}}<p>Няма relay. Вижте <code>nixagentctl relay install --as docker</code>.</p>{{end}}</div>
+{{end}}
+
+{{define "traffic"}}
+<dt>Трафик</dt><dd>{{if .RxBytes}}{{bytes .RxBytes}} получени{{else}}няма данни за получени{{end}}, {{if .TxBytes}}{{bytes .TxBytes}} изпратени{{else}}няма данни за изпратени{{end}}, от старта преди {{unix .Started}}</dd>
+<dt>Връзки</dt><dd>{{.TCP}} TCP, {{.WSS}} WSS{{if .Partial}} (непълно преброяване){{end}}</dd>
+<dt>Памет</dt><dd>{{bytes .Memory}}</dd>
+{{end}}
+
+{{define "pending"}}
+<h1>Чакащи машини</h1>
+{{if .Waiting}}<p>Сравнете кода с този на машината. Имената и системата са каквото тя сама казва.</p>
+<div class="scroll"><table><tr><th>Код за сверка</th><th>Клиент</th><th>Hostname</th><th>Система</th><th>Адрес</th><th>Последно</th></tr>
+{{range .Waiting}}<tr><td class="id">{{.Check}}</td><td>{{.Tenant}}</td><td>{{.Hostname}}{{if .Twin}}<br><span class="bad">същият хардуер е регистриран като {{.Twin}}</span>{{end}}</td><td>{{.OS}}</td><td>{{.Remote}}</td><td>преди {{ago .Seen}}</td></tr>
+{{end}}</table></div>
+<p>Одобрението е от командния ред, защото таблото няма вашите ключове.</p>
+{{range .Waiting}}<p><code>nixagentctl approve {{.Check}}</code></p>{{end}}
+{{else}}<p>Няма чакащи машини. Код за нови машини дава <code>nixagentctl join-code --tenant КЛИЕНТ --max 5</code>.</p>{{end}}
+{{end}}
