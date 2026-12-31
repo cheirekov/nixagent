@@ -3,10 +3,7 @@ package hub
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
-
-	"github.com/cheirekov/nixagent/internal/files"
 )
 
 // Ref names a machine among all clients, for example acme/office. The ID stays
@@ -88,45 +85,30 @@ func (s Store) claim(ref, project string) (Machine, error) {
 	return s.create(tenant, name, project)
 }
 
-// Move changes the client or the name. The ID, history and access stay.
-func (s Store) Move(keys, from, to string) (Machine, error) {
+// Rename changes the client or the name. The ID, history and access stay.
+func (s Store) Rename(id, to string) (Machine, error) {
 	tenant, name, err := ParseRef(to)
 	if err != nil {
 		return Machine{}, err
 	}
-	unlock, err := lockKeys(keys)
-	if err != nil {
-		return Machine{}, err
-	}
-	defer unlock()
-	links := map[string]Link{}
-	if err := files.ReadJSON(linksFile(keys), &links); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Machine{}, err
-	}
-	old := ""
-	m, err := s.Update(from, func(m *Machine) error {
+	return s.Update(id, func(m *Machine) error {
 		all, err := s.Machines()
 		if err != nil {
 			return err
 		}
-		for _, other := range all {
-			if other.ID != m.ID && other.Tenant == tenant && other.Name == name {
-				return fmt.Errorf("вече има %s (%s)", other.Ref(), other.Short())
-			}
+		if err := freeRef(all, m.ID, tenant, name); err != nil {
+			return err
 		}
-		old = m.Ref()
 		m.Tenant, m.Name = tenant, name
-		l, linked := links[old]
-		if !linked || l.Machine != m.ID || old == m.Ref() {
-			return nil
-		}
-		// Both names keep the link until the registry is saved.
-		links[m.Ref()] = l
-		return files.WriteJSON(linksFile(keys), links)
+		return nil
 	})
-	if err != nil || old == m.Ref() || links[old].Machine != m.ID {
-		return m, err
+}
+
+func freeRef(all []Machine, id, tenant, name string) error {
+	for _, other := range all {
+		if other.ID != id && other.Tenant == tenant && other.Name == name {
+			return fmt.Errorf("вече има %s (%s)", other.Ref(), other.Short())
+		}
 	}
-	delete(links, old)
-	return m, files.WriteJSON(linksFile(keys), links)
+	return nil
 }

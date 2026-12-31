@@ -18,7 +18,7 @@ import (
 )
 
 func TestRelayRegistry(t *testing.T) {
-	s := Store{Dir: t.TempDir()}
+	s := open(t, Store{Dir: t.TempDir()})
 	old := []string{"tcp://ONE.example:1", "wss://one.example:2", "tcp://two.example:3"}
 	n, err := s.SetNetwork(old)
 	if err != nil {
@@ -66,7 +66,7 @@ func TestRelayRegistry(t *testing.T) {
 }
 
 func TestRelayConcurrentAdd(t *testing.T) {
-	s := Store{Dir: t.TempDir()}
+	s := open(t, Store{Dir: t.TempDir()})
 	results := make(chan error, 2)
 	for _, name := range []string{"a", "b"} {
 		go func() { results <- s.AddRelay(name, []string{"tcp://" + name + ":1"}, "") }()
@@ -90,7 +90,7 @@ func TestRelayConcurrentAdd(t *testing.T) {
 }
 
 func TestRelayProbes(t *testing.T) {
-	s := Store{Dir: t.TempDir()}
+	s := open(t, Store{Dir: t.TempDir()})
 	server := httptest.NewUnstartedServer(http.NotFoundHandler())
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.StartTLS()
@@ -194,7 +194,7 @@ func TestRelayRotationGuard(t *testing.T) {
 }
 
 func TestStaleRelayStatus(t *testing.T) {
-	s := Store{Dir: t.TempDir()}
+	s := open(t, Store{Dir: t.TempDir()})
 	a := "tcp://meet.example:1"
 	if err := s.AddRelay("meet", []string{a}, ""); err != nil {
 		t.Fatal(err)

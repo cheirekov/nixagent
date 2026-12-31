@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -150,55 +149,73 @@ func (s Store) credentials() (map[string]credential, error) {
 	return out, err
 }
 
-func newCredential(expires time.Time) (string, credential, error) {
+// newNetworkKey makes the access of one machine. The registry needs only the
+// public half.
+func newNetworkKey() (secret, pubkey string, err error) {
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		return "", credential{}, err
+		return "", "", err
 	}
-	return base64.StdEncoding.EncodeToString(key.Bytes()), credential{
-		Pubkey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), Groups: []string{}, CIDRs: []string{},
-		Expiry: expires.Unix(), CreatedAt: time.Now().Unix(),
-	}, nil
+	return base64.StdEncoding.EncodeToString(key.Bytes()), base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), nil
 }
 
-// setCredential replaces the network access of a machine that still has this
-// invitation. An empty invitation removes the access.
-func (s Store) setCredential(machine, invite string) (string, error) {
+// newCredential decides itself what the key may do.
+func newCredential(pubkey string, expires time.Time) (credential, error) {
+	if raw, err := base64.StdEncoding.DecodeString(pubkey); err != nil || len(raw) != 32 {
+		return credential{}, errors.New("невалиден ключ за служебната мрежа")
+	}
+	return credential{Pubkey: pubkey, Groups: []string{}, CIDRs: []string{}, Expiry: expires.Unix(), CreatedAt: time.Now().Unix()}, nil
+}
+
+// The end of a machine's access is revocation. EasyTier only requires some date.
+func machineAccess() time.Time { return time.Now().AddDate(10, 0, 0) }
+
+// PutNetworkKey replaces the network access of a machine that still has this
+// invitation.
+func (s Store) PutNetworkKey(id, invite, pubkey string) error {
 	unlock, err := s.Lock()
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer unlock()
 	// Another command may have revoked or packed the machine in the meantime.
-	if m, err := s.Find(machine); err != nil {
-		return "", err
-	} else if m.InviteHash != invite {
-		if invite != "" {
-			return "", errors.New("машината е променена от друга команда, повторете")
-		}
-		return "", nil
+	m, err := s.byID(id)
+	if err != nil {
+		return err
 	}
-	return s.changeCredential(machine, invite != "")
-}
-
-// changeCredential works under the lock.
-func (s Store) changeCredential(machine string, issue bool) (string, error) {
+	if invite == "" || m.InviteHash != invite {
+		return errors.New("машината е променена от друга команда, повторете")
+	}
 	all, err := s.credentials()
 	if err != nil {
-		return "", err
+		return err
 	}
-	if _, found := all[machine]; !found && !issue {
-		return "", nil
+	if all[m.ID], err = newCredential(pubkey, machineAccess()); err != nil {
+		return err
 	}
-	delete(all, machine)
-	secret := ""
-	if issue {
-		// The end is revocation. EasyTier only requires some date.
-		if secret, all[machine], err = newCredential(time.Now().AddDate(10, 0, 0)); err != nil {
-			return "", err
-		}
+	return files.WriteJSON(s.credentialFile(), all)
+}
+
+// dropCredential removes the network access of a revoked machine.
+func (s Store) dropCredential(id string) error {
+	unlock, err := s.Lock()
+	if err != nil {
+		return err
 	}
-	return secret, files.WriteJSON(s.credentialFile(), all)
+	defer unlock()
+	// Another command may have invited it again in the meantime.
+	if m, err := s.byID(id); err != nil || m.InviteHash != "" {
+		return err
+	}
+	all, err := s.credentials()
+	if err != nil {
+		return err
+	}
+	if _, found := all[id]; !found {
+		return nil
+	}
+	delete(all, id)
+	return files.WriteJSON(s.credentialFile(), all)
 }
 
 // ServeNetwork runs EasyTier and restarts it when a machine is added or revoked
@@ -311,35 +328,6 @@ type ProfileNetwork struct {
 	Peers   []string `json:"peers"`
 }
 
-// noticeSources are the independent channels from the last signed notice.
-func (s Store) noticeSources(keys string) ([]string, error) {
-	c, err := s.Carrier()
-	if err != nil || c == nil || c.Notice == nil {
-		return nil, err
-	}
-	t, err := s.SignedTrust(keys)
-	if err != nil {
-		return nil, err
-	}
-	n, err := proto.OpenNotice(t.Operator, *c.Notice)
-	return n.Sources, err
-}
-
-// JoinProfile is the public half for machines that have no name yet. Their
-// addresses come after approval.
-func (s Store) JoinProfile(mode, keys string) (Profile, error) {
-	p := Profile{V: 1, Mode: mode}
-	var err error
-	if p.Notices, err = s.noticeSources(keys); err != nil {
-		return p, err
-	}
-	n, err := s.Network()
-	if err == nil && n != nil {
-		p.Network = &ProfileNetwork{Name: n.Name, Hub: NetworkHub + ":7443", Local: NetworkLocal, Peers: n.Peers}
-	}
-	return p, err
-}
-
 // Secrets is the private half. It belongs in SOPS or another secret store.
 type Secrets struct {
 	Invite        string `json:"invite"`
@@ -350,49 +338,3 @@ const (
 	ProfileFile = "nixagent.json"
 	SecretsFile = "nixagent-secret.json"
 )
-
-// Pack writes everything one machine needs to find this hub.
-func (s Store) Pack(name, project, mode string, cache *ProfileCache, keys, dir string, valid time.Duration) (Machine, error) {
-	if cache != nil {
-		if err := CheckCache(*cache); err != nil {
-			return Machine{}, err
-		}
-	}
-	n, err := s.Network()
-	if err != nil {
-		return Machine{}, err
-	}
-	sources, err := s.noticeSources(keys)
-	if err != nil {
-		return Machine{}, err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return Machine{}, err
-	}
-	token, m, err := s.Invite(name, project, keys, valid)
-	if err != nil {
-		return m, err
-	}
-	p, sec := Profile{V: 1, Name: m.Name, Mode: mode, Cache: cache, Notices: sources}, Secrets{Invite: token}
-	if n != nil {
-		addr, err := networkAddress(m.Number)
-		if err != nil {
-			return m, err
-		}
-		p.Network = &ProfileNetwork{Name: n.Name, Address: addr, Hub: NetworkHub + ":7443", Local: NetworkLocal, Peers: n.Peers}
-		if sec.NetworkSecret, err = s.setCredential(m.ID, m.InviteHash); err != nil {
-			return m, err
-		}
-	}
-	if err := files.WriteJSON(filepath.Join(dir, SecretsFile), sec); err != nil {
-		return m, err
-	}
-	data, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return m, err
-	}
-	if err := files.Write(filepath.Join(dir, ProfileFile), append(data, '\n')); err != nil {
-		return m, err
-	}
-	return m, os.Chmod(filepath.Join(dir, ProfileFile), 0o644)
-}

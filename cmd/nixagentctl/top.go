@@ -20,23 +20,20 @@ func (a app) watch(name, action string, once bool) error {
 	if err != nil {
 		return err
 	}
-	m, err := a.store.Find(name)
+	view, err := a.store.View(name)
 	if err != nil {
 		return err
 	}
-	st, err := a.store.Status(m.ID)
-	if err != nil {
-		return err
-	}
+	m, st := view.Machine, view.Status
 	switch {
-	case !hub.Online(st, time.Now()):
+	case !view.Online:
 		return fmt.Errorf("%s не е на линия", m.Name)
 	case action == proto.ActionConnections && !slices.Contains(st.Report.Capabilities, action):
 		return fmt.Errorf("%s не показва връзките си, нужни са агент 0.1.0-beta.2 и services.nixagent.connections = true в нейната конфигурация", m.Name)
 	case !slices.Contains(st.Report.Capabilities, action):
 		return fmt.Errorf("агентът на %s е по-стар и не показва процеси, първо го обновете", m.Name)
 	}
-	seq, err := a.store.AddOrder(name, action, 0, "", time.Minute, key)
+	seq, err := a.store.AddOrder(m.ID, action, 0, "", time.Minute, key)
 	if err != nil {
 		return err
 	}
@@ -47,7 +44,11 @@ func (a app) watch(name, action string, once bool) error {
 	fmt.Fprintf(os.Stderr, "Чакам %s…\n", m.Name)
 	var shown time.Time
 	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
-		if v, ok := a.store.Processes(m.ID, seq); ok && v.Seen.After(shown) {
+		v, err := a.store.Sample(m.ID, seq)
+		if err != nil {
+			return err
+		}
+		if v != nil && v.Seen.After(shown) {
 			shown = v.Seen
 			if live {
 				fmt.Print("\x1b[H\x1b[2J")
@@ -62,7 +63,9 @@ func (a app) watch(name, action string, once bool) error {
 			}
 			fmt.Println("\nСпира сам след минута. Изход с Ctrl+C.")
 		}
-		if r, err := a.store.Result(m.ID, seq); err == nil {
+		if r, err := a.store.Result(m.ID, seq); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		} else if err == nil {
 			if r.Status != proto.StatusOK {
 				return errors.New(r.Message)
 			}

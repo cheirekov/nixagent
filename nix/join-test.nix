@@ -1,5 +1,6 @@
 # Two companies have a computer named office. Both wait on one relay until the
-# administrator approves them.
+# administrator approves them. The laptop holds the keys and reaches the registry
+# only through SSH with a forced command.
 { self }:
 { lib, pkgs, ... }:
 let
@@ -29,7 +30,17 @@ in
         networks = [ "nixagent-test" ];
       };
     };
-    admin.environment.systemPackages = [ packages.hub ];
+    admin = {
+      environment.systemPackages = [ packages.hub ];
+      services.openssh.enable = true;
+      users.groups.nixagent-hub = { };
+      users.users.nixagent-hub = {
+        isSystemUser = true;
+        group = "nixagent-hub";
+        useDefaultShell = true;
+      };
+    };
+    laptop.environment.systemPackages = [ packages.hub ];
     first = office;
     second = office;
   };
@@ -37,13 +48,37 @@ in
     import json
 
     start_all()
-    ctl = "NIXAGENT_DIR=/var/lib/hub NIXAGENT_KEYS=/root/keys nixagentctl "
-    unit = "systemd-run --setenv=NIXAGENT_DIR=/var/lib/hub "
+    local = "NIXAGENT_DIR=/var/lib/hub NIXAGENT_KEYS=/root/keys nixagentctl "
+    ctl = "NIXAGENT_HUB=ssh://nixagent-hub@admin NIXAGENT_KEYS=/root/keys nixagentctl "
+    unit = "systemd-run --uid=nixagent-hub --setenv=NIXAGENT_DIR=/var/lib/hub "
     relay.wait_for_open_port(44556)
     admin.wait_for_unit("multi-user.target")
-    admin.succeed(ctl + "init --addr 127.0.0.1:17443", ctl + "network --peers tcp://relay:44556")
+    admin.succeed(local + "init --addr 127.0.0.1:17443")
+
+    # The keys leave the machine with the registry.
+    laptop.wait_for_unit("multi-user.target")
+    laptop.succeed("mkdir -m 700 -p /root/.ssh /root/keys", 'ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519')
+    for name in admin.succeed("ls /root/keys").split():
+        laptop.succeed(f"umask 077; echo '{admin.succeed(f'base64 -w0 /root/keys/{name}')}' | base64 -d > /root/keys/{name}")
+    pub = laptop.succeed("cat /root/.ssh/id_ed25519.pub").strip()
+    admin.succeed(
+        "rm -r /root/keys",
+        "chown -R nixagent-hub:nixagent-hub /var/lib/hub",
+        "mkdir -p /etc/ssh/authorized_keys.d",
+        f"echo 'restrict,command=\"NIXAGENT_DIR=/var/lib/hub nixagentctl registry\" {pub}' > /etc/ssh/authorized_keys.d/nixagent-hub",
+        "chmod 644 /etc/ssh/authorized_keys.d/nixagent-hub",
+    )
+    admin.wait_for_unit("sshd.service")
+    laptop.succeed("ssh-keyscan admin > /root/.ssh/known_hosts")
+
+    with subtest("the login gives the registry and nothing else"):
+        out = laptop.succeed("echo '{\"action\":\"exec\"}' | ssh nixagent-hub@admin cat /var/lib/hub/hub.key")
+        assert "error" in out and len(out.splitlines()) == 1, out
+        laptop.fail(ctl + "serve")
+
+    laptop.succeed(ctl + "network --peers tcp://relay:44556")
     admin.succeed("sed -i 's/\"nixagent-[0-9a-f]*\"/\"nixagent-test\"/' /var/lib/hub/network.json")
-    codes = {t: admin.succeed(ctl + f"join-code --tenant {t}").strip() for t in ["acme", "globex"]}
+    codes = {t: laptop.succeed(ctl + f"join-code --tenant {t}").strip() for t in ["acme", "globex"]}
     admin.succeed(unit + "--unit=hub ${lib.getExe packages.hub} serve")
     admin.succeed(unit + "--unit=hub-network ${lib.getExe packages.hub} network-serve")
 
@@ -57,22 +92,22 @@ in
         )
 
     def waiting():
-        return json.loads(admin.succeed(ctl + "pending --json"))
+        return json.loads(laptop.succeed(ctl + "pending --json"))
 
     retry(lambda _: len(waiting()) == 2, timeout_seconds=180)
-    print(admin.succeed(ctl + "pending"))
-    assert json.loads(admin.succeed(ctl + "list --json")) == []
+    print(laptop.succeed(ctl + "pending"))
+    assert json.loads(laptop.succeed(ctl + "list --json")) == []
     for j in waiting():
         assert j["hostname"] == "office"
         # The same code is on the screen of the right machine.
         offices[j["tenant"]].succeed(f"journalctl -u nixagent-join -o cat | grep {j['check']}")
-        admin.succeed(ctl + f"approve {j['check']}")
+        laptop.succeed(ctl + f"approve {j['check']}")
 
     for tenant in offices:
-        admin.wait_until_succeeds(ctl + f"list | grep -E '^{tenant}/office .* да '", timeout=240)
-    print(admin.succeed(ctl + "list"))
-    admin.fail(ctl + "show office")
-    ids = {json.loads(admin.succeed(ctl + f"show {t}/office"))["machine"]["id"] for t in offices}
+        laptop.wait_until_succeeds(ctl + f"list | grep -E '^{tenant}/office .* да '", timeout=240)
+    print(laptop.succeed(ctl + "list"))
+    laptop.fail(ctl + "show office")
+    ids = {json.loads(laptop.succeed(ctl + f"show {t}/office"))["machine"]["id"] for t in offices}
     assert len(ids) == 2
 
     with subtest("each machine has its own network access"):
@@ -84,9 +119,9 @@ in
 
     with subtest("the inventory comes from the sandboxed agent"):
         def inventory():
-            return json.loads(admin.succeed(ctl + "inventory acme/office --json"))["inventory"]
+            return json.loads(laptop.succeed(ctl + "inventory acme/office --json"))["inventory"]
 
-        admin.wait_until_succeeds(ctl + "inventory acme/office --json", timeout=120)
+        laptop.wait_until_succeeds(ctl + "inventory acme/office --json", timeout=120)
         retry(lambda _: inventory()["network"]["meeting"] == ["tcp://relay:44556"], timeout_seconds=120)
         try:
             retry(lambda _: not inventory()["unavailable"], timeout_seconds=240)
@@ -116,13 +151,16 @@ in
         second.succeed("test ! -e /var/lib/nixagent-executor/join.json", "systemctl is-active nixagent")
         assert waiting() == []
 
+    with subtest("processes on request, also from the other machine"):
+        assert "nixagent" in laptop.succeed(ctl + "top acme/office --once")
+
     with subtest("a restart does not ask again"):
         first.shutdown()
         first.start()
         first.wait_for_unit("nixagent.service")
         first.fail("systemctl is-active nixagent-join")
-        seen = json.loads(admin.succeed(ctl + "show acme/office"))["status"]["seen"]
-        retry(lambda _: json.loads(admin.succeed(ctl + "show acme/office"))["status"]["seen"] > seen, timeout_seconds=180)
+        seen = json.loads(laptop.succeed(ctl + "show acme/office"))["status"]["seen"]
+        retry(lambda _: json.loads(laptop.succeed(ctl + "show acme/office"))["status"]["seen"] > seen, timeout_seconds=180)
         assert waiting() == []
   '';
 }

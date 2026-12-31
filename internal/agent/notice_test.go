@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/cheirekov/nixagent/internal/files"
-	"github.com/cheirekov/nixagent/internal/hub"
 	"github.com/cheirekov/nixagent/internal/proto"
 )
 
@@ -185,7 +184,7 @@ func TestNoticeRecovery(t *testing.T) {
 	if _, err := s.UpdateTrust(nil, keys(s), key(t, s, "recovery"), false); err != nil {
 		t.Fatal(err)
 	}
-	enrollAgain := func(store hub.Store) {
+	enrollAgain := func(store testHub) {
 		t.Helper()
 		token, _, err := store.Invite("pc1", "test", keys(store), time.Hour)
 		if err != nil {

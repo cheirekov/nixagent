@@ -28,9 +28,9 @@ func freeAddr(t *testing.T) string {
 	return l.Addr().String()
 }
 
-func keys(s hub.Store) string { return s.Dir + "-keys" }
+func keys(s testHub) string { return s.Dir + "-keys" }
 
-func key(t *testing.T, s hub.Store, name string) ed25519.PrivateKey {
+func key(t *testing.T, s testHub, name string) ed25519.PrivateKey {
 	k, err := files.ReadKey(filepath.Join(keys(s), name+".key"))
 	if err != nil {
 		t.Fatal(err)
@@ -38,10 +38,10 @@ func key(t *testing.T, s hub.Store, name string) ed25519.PrivateKey {
 	return k
 }
 
-func serve(t *testing.T, s hub.Store, addr string) func() {
+func serve(t *testing.T, s testHub, addr string) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- (&hub.Server{Store: s}).Serve(ctx, addr, "") }()
+	go func() { done <- (&hub.Server{Store: s.Store}).Serve(ctx, addr, "") }()
 	eventually(t, "управлението слуша", func() bool {
 		c, err := net.Dial("tcp", addr)
 		if err == nil {
@@ -73,8 +73,8 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatal("не се случи: " + what)
 }
 
-func setup(t *testing.T, extra ...string) (hub.Store, string) {
-	s := hub.Store{Dir: filepath.Join(t.TempDir(), "hub")}
+func setup(t *testing.T, extra ...string) (testHub, string) {
+	s := open(t, hub.Store{Dir: filepath.Join(t.TempDir(), "hub")})
 	addr := freeAddr(t)
 	if err := s.Init(append(extra, addr), keys(s)); err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func setup(t *testing.T, extra ...string) (hub.Store, string) {
 	return s, addr
 }
 
-func enroll(t *testing.T, s hub.Store, name string) *Agent {
+func enroll(t *testing.T, s testHub, name string) *Agent {
 	token, _, err := s.Invite(name, "test", keys(s), time.Hour)
 	if err != nil {
 		t.Fatal(err)

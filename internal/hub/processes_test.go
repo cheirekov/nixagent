@@ -13,7 +13,7 @@ import (
 
 func TestProcessesDoNotHideAFailedUpdate(t *testing.T) {
 	dir := t.TempDir()
-	s, keys := Store{Dir: filepath.Join(dir, "hub")}, filepath.Join(dir, "keys")
+	s, keys := open(t, Store{Dir: filepath.Join(dir, "hub")}), filepath.Join(dir, "keys")
 	if err := s.Init([]string{"localhost:7443"}, keys); err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,9 @@ package hub
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,11 +18,11 @@ import (
 
 // This file is the administrator's half. It reads the registry, builds a document
 // itself, signs it and hands over the result. It never signs a document that the
-// registry has prepared.
+// registry has prepared. The registry may be on another machine.
 
 // UpdateTrust signs new addresses and the current public keys with the recovery key.
 // A different hub key needs newHub, because that key comes from the registry.
-func (s Store) UpdateTrust(addrs []string, keys string, recovery ed25519.PrivateKey, newHub bool) (StoredTrust, error) {
+func (s Admin) UpdateTrust(addrs []string, keys string, recovery ed25519.PrivateKey, newHub bool) (StoredTrust, error) {
 	unlock, err := lockKeys(keys)
 	if err != nil {
 		return StoredTrust{}, err
@@ -65,7 +67,7 @@ func (s Store) UpdateTrust(addrs []string, keys string, recovery ed25519.Private
 }
 
 // AddRelease authorizes a path for a machine with the release key.
-func (s Store) AddRelease(name string, r proto.Release, key ed25519.PrivateKey) (proto.Release, error) {
+func (s Admin) AddRelease(name string, r proto.Release, key ed25519.PrivateKey) (proto.Release, error) {
 	err := retry(func() error {
 		m, err := s.Find(name)
 		if err != nil {
@@ -82,7 +84,7 @@ func (s Store) AddRelease(name string, r proto.Release, key ed25519.PrivateKey) 
 }
 
 // AddOrder queues an action. Release 0 means that the action needs none.
-func (s Store) AddOrder(name, action string, release uint64, base string, valid time.Duration, key ed25519.PrivateKey) (uint64, error) {
+func (s Admin) AddOrder(name, action string, release uint64, base string, valid time.Duration, key ed25519.PrivateKey) (uint64, error) {
 	var seq uint64
 	err := retry(func() error {
 		m, err := s.Find(name)
@@ -105,7 +107,7 @@ func (s Store) AddOrder(name, action string, release uint64, base string, valid 
 
 // SignNotice signs the present meeting addresses. A nil list keeps the last
 // signed sources. An explicit empty list removes them.
-func (s Store) SignNotice(keys string, sources []string) (c proto.Carrier, n proto.Notice, err error) {
+func (s Admin) SignNotice(keys string, sources []string) (c proto.Carrier, n proto.Notice, err error) {
 	unlock, err := lockKeys(keys)
 	if err != nil {
 		return c, n, err
@@ -118,10 +120,10 @@ func (s Store) SignNotice(keys string, sources []string) (c proto.Carrier, n pro
 	return c, n, err
 }
 
-func (s Store) signNotice(keys string, sources []string) (proto.Carrier, proto.Notice, error) {
+func (s Admin) signNotice(keys string, sources []string) (proto.Carrier, proto.Notice, error) {
 	var c proto.Carrier
 	var n proto.Notice
-	net, err := s.Network()
+	net, err := s.Meeting()
 	if err != nil {
 		return c, n, err
 	}
@@ -149,9 +151,11 @@ func (s Store) signNotice(keys string, sources []string) (proto.Carrier, proto.N
 	if err := files.ReadJSON(counter, &seq); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return c, n, err
 	}
-	if n, _, err = s.lastNotice(t); err != nil {
+	old, err := s.Carrier()
+	if err != nil {
 		return c, n, err
 	}
+	n, _ = lastNotice(old, t)
 	if n.Seq > 0 && sources == nil {
 		sources = n.Sources
 	}
@@ -174,7 +178,7 @@ func (s Store) signNotice(keys string, sources []string) (proto.Carrier, proto.N
 }
 
 // checkedTrust is the signed trust, when it still names the keys that are here.
-func (s Store) checkedTrust(keys string) (proto.Trust, error) {
+func (s Admin) checkedTrust(keys string) (proto.Trust, error) {
 	t, err := s.SignedTrust(keys)
 	if err == nil {
 		err = checkKeys(t, keys)
@@ -193,7 +197,7 @@ func newInvite(m Machine, t proto.Trust) (token, hash string, err error) {
 
 // Invite creates the machine on first use. For a known name it keeps the ID, so
 // a reinstalled machine returns to its own history.
-func (s Store) Invite(ref, project, keys string, valid time.Duration) (token string, m Machine, err error) {
+func (s Admin) Invite(ref, project, keys string, valid time.Duration) (token string, m Machine, err error) {
 	err = retry(func() error {
 		t, err := s.checkedTrust(keys)
 		if err != nil {
@@ -216,7 +220,7 @@ func (s Store) Invite(ref, project, keys string, valid time.Duration) (token str
 }
 
 // NewJoinCode creates a code for up to max machines of one client.
-func (s Store) NewJoinCode(tenant, project, keys string, max int, valid time.Duration) (token string, c JoinCode, err error) {
+func (s Admin) NewJoinCode(tenant, project, keys string, max int, valid time.Duration) (token string, c JoinCode, err error) {
 	err = retry(func() error {
 		now := time.Now().UTC()
 		c = JoinCode{ID: proto.NewID()[:8], Tenant: tenant, Project: project, Max: max, Created: now, Expires: now.Add(valid)}
@@ -227,27 +231,24 @@ func (s Store) NewJoinCode(tenant, project, keys string, max int, valid time.Dur
 		if err != nil {
 			return err
 		}
-		n, err := s.Network()
+		n, err := s.Meeting()
 		if err != nil {
 			return err
 		}
 		doc := proto.JoinCode{V: proto.Version, Code: c.ID, Secret: proto.NewSecret(), Trust: t}
 		c.Hash = hashSecret(doc.Secret)
-		var access *credential
-		network := ""
+		network, pubkey := "", ""
 		if n != nil {
-			secret, entry, err := newCredential(c.Expires)
-			if err != nil {
+			doc.Network = &proto.JoinNetwork{Name: n.Name}
+			if doc.Network.Credential, pubkey, err = newNetworkKey(); err != nil {
 				return err
 			}
-			entry.Reusable = true
-			doc.Network = &proto.JoinNetwork{Name: n.Name, Credential: secret}
-			access, network = &entry, n.Name
+			network = n.Name
 		}
 		if token, err = doc.Encode(); err != nil {
 			return err
 		}
-		return s.PutJoinCode(c, t.Seq, network, access)
+		return s.PutJoinCode(c, t.Seq, network, pubkey)
 	})
 	if err != nil {
 		token = ""
@@ -257,7 +258,7 @@ func (s Store) NewJoinCode(tenant, project, keys string, max int, valid time.Dur
 
 // Approve gives a waiting machine an ordinary invitation that only its key can
 // use. An empty ref means the name it reported, within the client of the code.
-func (s Store) Approve(check, ref, keys string, reinstall bool) (m Machine, err error) {
+func (s Admin) Approve(check, ref, keys string, reinstall bool) (m Machine, err error) {
 	err = retry(func() error {
 		t, err := s.checkedTrust(keys)
 		if err != nil {
@@ -283,3 +284,220 @@ func (s Store) Approve(check, ref, keys string, reinstall bool) (m Machine, err 
 }
 
 func plainCheck(check string) string { return strings.ReplaceAll(strings.ToLower(check), "-", "") }
+
+// SignedTrust returns only what the recovery key has signed. The registry may
+// have been changed or restored from an old copy, so its readable part is ignored.
+func (s Admin) SignedTrust(keys string) (proto.Trust, error) {
+	var t proto.Trust
+	stored, err := s.Trust()
+	if err != nil {
+		return t, err
+	}
+	var recovery []byte
+	if err := files.ReadJSON(filepath.Join(keys, "recovery.pub"), &recovery); err != nil {
+		return t, err
+	}
+	if stored.Envelope == nil {
+		return t, errors.New("доверието в управлението не е подписано")
+	}
+	if err := proto.Open(proto.DomainTrust, recovery, *stored.Envelope, &t); err != nil {
+		return t, fmt.Errorf("доверието в управлението е подменено: %w", err)
+	}
+	var seq uint64
+	if err := files.ReadJSON(filepath.Join(keys, "trust.seq"), &seq); err != nil {
+		return t, err
+	}
+	if t.Seq < seq {
+		return t, errors.New("доверието в управлението е по-старо от последното подписано")
+	}
+	return t, t.Validate()
+}
+
+// checkKeys finds keys that were replaced without signing a new trust document.
+func checkKeys(t proto.Trust, keys string) error {
+	for n, pub := range map[string][]byte{"release": t.Release, "operator": t.Operator} {
+		k, err := files.ReadKey(filepath.Join(keys, n+".key"))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(files.Public(k), pub) {
+			return fmt.Errorf("ключът %s в управлението се различава от вашия, ако сте го сменили нарочно, изпълнете trust", n)
+		}
+	}
+	return nil
+}
+
+func linksFile(keys string) string { return filepath.Join(keys, "links.json") }
+
+// SaveLink remembers how the administrator builds a machine.
+func (s Admin) SaveLink(keys, name string, l Link) error {
+	unlock, err := lockKeys(keys)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := s.Find(name)
+	if err != nil {
+		return err
+	}
+	links := map[string]Link{}
+	if err := files.ReadJSON(linksFile(keys), &links); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	l.Machine = m.ID
+	links[m.Ref()] = l
+	return files.WriteJSON(linksFile(keys), links)
+}
+
+// LoadLink returns an empty link for a machine that has none.
+func (s Admin) LoadLink(keys string, m Machine) (Link, error) {
+	links := map[string]Link{}
+	if err := files.ReadJSON(linksFile(keys), &links); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Link{}, err
+	}
+	l, ok := links[m.Ref()]
+	if ok && l.Machine != m.ID {
+		return Link{}, fmt.Errorf("%s в управлението е друга машина, при умишлена смяна изпълнете link отново", m.Ref())
+	}
+	return l, nil
+}
+
+// SignedRelease reads a release from its signed form and ignores the readable copy.
+func (s Admin) SignedRelease(id string, seq uint64, pub []byte) (proto.Release, error) {
+	var r proto.Release
+	stored, err := s.StoredRelease(id, seq)
+	if err != nil {
+		return r, err
+	}
+	if err := proto.Open(proto.DomainRelease, pub, stored.Envelope, &r); err != nil {
+		return r, err
+	}
+	if r.Machine != id || r.Seq != seq {
+		return r, errors.New("записът на изданието е подменен")
+	}
+	return r, nil
+}
+
+// Move renames a machine together with its link. Both names keep the link until
+// the registry has answered, so an interruption cannot lose it.
+func (s Admin) Move(keys, from, to string) (Machine, error) {
+	tenant, name, err := ParseRef(to)
+	if err != nil {
+		return Machine{}, err
+	}
+	unlock, err := lockKeys(keys)
+	if err != nil {
+		return Machine{}, err
+	}
+	defer unlock()
+	links := map[string]Link{}
+	if err := files.ReadJSON(linksFile(keys), &links); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Machine{}, err
+	}
+	old, err := s.Find(from)
+	if err != nil {
+		return old, err
+	}
+	all, err := s.Machines()
+	if err != nil {
+		return old, err
+	}
+	if err := freeRef(all, old.ID, tenant, name); err != nil {
+		return old, err
+	}
+	next := old
+	next.Tenant, next.Name = tenant, name
+	l, linked := links[old.Ref()]
+	linked = linked && l.Machine == old.ID && old.Ref() != next.Ref()
+	if linked {
+		links[next.Ref()] = l
+		if err := files.WriteJSON(linksFile(keys), links); err != nil {
+			return old, err
+		}
+	}
+	m, err := s.Rename(old.ID, to)
+	if err != nil || !linked {
+		return m, err
+	}
+	delete(links, old.Ref())
+	return m, files.WriteJSON(linksFile(keys), links)
+}
+
+// noticeSources are the independent channels from the last signed notice.
+func (s Admin) noticeSources(keys string) ([]string, error) {
+	c, err := s.Carrier()
+	if err != nil || c == nil || c.Notice == nil {
+		return nil, err
+	}
+	t, err := s.SignedTrust(keys)
+	if err != nil {
+		return nil, err
+	}
+	n, err := proto.OpenNotice(t.Operator, *c.Notice)
+	return n.Sources, err
+}
+
+// JoinProfile is the public half for machines that have no name yet. Their
+// addresses come after approval.
+func (s Admin) JoinProfile(mode, keys string) (Profile, error) {
+	p := Profile{V: 1, Mode: mode}
+	var err error
+	if p.Notices, err = s.noticeSources(keys); err != nil {
+		return p, err
+	}
+	n, err := s.Meeting()
+	if err == nil && n != nil {
+		p.Network = &ProfileNetwork{Name: n.Name, Hub: NetworkHub + ":7443", Local: NetworkLocal, Peers: n.Peers}
+	}
+	return p, err
+}
+
+// Pack writes everything one machine needs to find this hub.
+func (s Admin) Pack(name, project, mode string, cache *ProfileCache, keys, dir string, valid time.Duration) (Machine, error) {
+	if cache != nil {
+		if err := CheckCache(*cache); err != nil {
+			return Machine{}, err
+		}
+	}
+	n, err := s.Meeting()
+	if err != nil {
+		return Machine{}, err
+	}
+	sources, err := s.noticeSources(keys)
+	if err != nil {
+		return Machine{}, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Machine{}, err
+	}
+	token, m, err := s.Invite(name, project, keys, valid)
+	if err != nil {
+		return m, err
+	}
+	p, sec := Profile{V: 1, Name: m.Name, Mode: mode, Cache: cache, Notices: sources}, Secrets{Invite: token}
+	if n != nil {
+		addr, err := networkAddress(m.Number)
+		if err != nil {
+			return m, err
+		}
+		p.Network = &ProfileNetwork{Name: n.Name, Address: addr, Hub: NetworkHub + ":7443", Local: NetworkLocal, Peers: n.Peers}
+		var pubkey string
+		if sec.NetworkSecret, pubkey, err = newNetworkKey(); err != nil {
+			return m, err
+		}
+		if err := s.PutNetworkKey(m.ID, m.InviteHash, pubkey); err != nil {
+			return m, err
+		}
+	}
+	if err := files.WriteJSON(filepath.Join(dir, SecretsFile), sec); err != nil {
+		return m, err
+	}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return m, err
+	}
+	if err := files.Write(filepath.Join(dir, ProfileFile), append(data, '\n')); err != nil {
+		return m, err
+	}
+	return m, os.Chmod(filepath.Join(dir, ProfileFile), 0o644)
+}

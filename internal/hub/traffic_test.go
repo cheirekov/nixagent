@@ -10,7 +10,7 @@ import (
 )
 
 func TestForgottenSampleIsRemoved(t *testing.T) {
-	s := Store{Dir: t.TempDir()}
+	s := open(t, Store{Dir: t.TempDir()})
 	mkdir(t, s.machine("old"))
 	mkdir(t, s.machine("new"))
 	for _, id := range []string{"old", "new"} {

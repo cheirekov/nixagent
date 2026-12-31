@@ -106,7 +106,7 @@ func (a app) notice(sources []string, out string) error {
 			return err
 		}
 	}
-	fmt.Printf("Известие %d за %s. Адресите за среща са публични.\n", n.Seq, n.Network)
+	fmt.Printf("Известие %d за %s. Адресите за среща са публични: %s\n", n.Seq, n.Network, strings.Join(n.Peers, ", "))
 	var relays []string
 	for _, s := range n.Sources {
 		addr, ok := strings.CutPrefix(s, channel.Relay)

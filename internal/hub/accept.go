@@ -14,7 +14,7 @@ import (
 
 // This file is the registry's half of every signed change. It never reads the
 // administrator's keys. It accepts only finished documents, each with the next
-// free number, so it can later run on another machine than the one that signs.
+// free number, so it can run on another machine than the one that signs.
 
 // errTaken means that another command was first. Everything has to be read and
 // signed again, because the signature covers the number.
@@ -163,20 +163,19 @@ func (s Store) PutOrder(env proto.Envelope) error {
 
 // lastNotice is the stored notice, when its own trust document proves it. A
 // previous operator can have signed it before a rotation.
-func (s Store) lastNotice(t proto.Trust) (n proto.Notice, payload []byte, err error) {
-	old, err := s.Carrier()
-	if err != nil || old == nil || old.Notice == nil || old.Trust == nil {
-		return n, nil, err
+func lastNotice(old *proto.Carrier, t proto.Trust) (n proto.Notice, payload []byte) {
+	if old == nil || old.Notice == nil || old.Trust == nil {
+		return n, nil
 	}
 	var prev proto.Trust
 	if proto.Open(proto.DomainTrust, t.Recovery, *old.Trust, &prev) != nil || prev.Seq > t.Seq {
-		return n, nil, nil
+		return n, nil
 	}
 	doc, err := proto.OpenNotice(prev.Operator, *old.Notice)
 	if err != nil {
-		return n, nil, nil
+		return n, nil
 	}
-	return doc, old.Notice.Payload, nil
+	return doc, old.Notice.Payload
 }
 
 // PutNotice accepts a notice for the present addresses. The same notice may come
@@ -208,10 +207,11 @@ func (s Store) PutNotice(c proto.Carrier) error {
 	if net == nil || !n.For(net.Name, net.Peers) {
 		return errTaken
 	}
-	last, payload, err := s.lastNotice(t.Trust)
+	old, err := s.Carrier()
 	if err != nil {
 		return err
 	}
+	last, payload := lastNotice(old, t.Trust)
 	if n.Seq < last.Seq || n.Seq == last.Seq && !bytes.Equal(payload, c.Notice.Payload) {
 		return errTaken
 	}
@@ -260,7 +260,7 @@ func (s Store) PutInvite(m Machine, trust uint64, hash string, expires time.Time
 }
 
 // PutJoinCode records a code and its temporary network access.
-func (s Store) PutJoinCode(c JoinCode, trust uint64, network string, access *credential) error {
+func (s Store) PutJoinCode(c JoinCode, trust uint64, network, pubkey string) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -285,18 +285,23 @@ func (s Store) PutJoinCode(c JoinCode, trust uint64, network string, access *cre
 	if err != nil {
 		return err
 	}
-	if _, used := codes[c.ID]; used || t.Trust.Seq != trust || name != network || (n != nil) != (access != nil) {
+	if _, used := codes[c.ID]; used || t.Trust.Seq != trust || name != network || (n != nil) != (pubkey != "") {
 		return errTaken
 	}
 	if err := s.pruneJoins(codes, time.Now().UTC()); err != nil {
 		return err
 	}
-	if access != nil {
+	if pubkey != "" {
 		creds, err := s.credentials()
 		if err != nil {
 			return err
 		}
-		creds[joinCredential+c.ID] = *access
+		access, err := newCredential(pubkey, c.Expires)
+		if err != nil {
+			return err
+		}
+		access.Reusable = true
+		creds[joinCredential+c.ID] = access
 		if err := files.WriteJSON(s.credentialFile(), creds); err != nil {
 			return err
 		}
@@ -319,7 +324,10 @@ func (s Store) StartApproval(check, ref string, reinstall bool) (Approval, error
 		return Approval{}, err
 	}
 	defer unlock()
-	return s.approval(check, ref, reinstall)
+	a, err := s.approval(check, ref, reinstall)
+	// An earlier approval may have left access here that this one replaces.
+	a.Joining.Invite, a.Joining.InviteHash, a.Joining.Credential = "", "", ""
+	return a, err
 }
 
 // PutApproval grants access with an invitation made for exactly this machine and key.
@@ -359,7 +367,11 @@ func (s Store) PutApproval(check, ref string, reinstall bool, trust uint64, toke
 		if j.Address, err = networkAddress(m.Number); err != nil {
 			return m, err
 		}
-		if j.Credential, creds[m.ID], err = newCredential(time.Now().AddDate(10, 0, 0)); err != nil {
+		var pubkey string
+		if j.Credential, pubkey, err = newNetworkKey(); err != nil {
+			return m, err
+		}
+		if creds[m.ID], err = newCredential(pubkey, machineAccess()); err != nil {
 			return m, err
 		}
 	}

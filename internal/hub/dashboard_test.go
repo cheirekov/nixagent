@@ -17,7 +17,7 @@ import (
 
 func TestDashboardMissingMeasurements(t *testing.T) {
 	dir := t.TempDir()
-	s := Store{Dir: filepath.Join(dir, "hub")}
+	s := open(t, Store{Dir: filepath.Join(dir, "hub")})
 	keys := filepath.Join(dir, "keys")
 	if err := s.Init([]string{"localhost:7443"}, keys); err != nil {
 		t.Fatal(err)
@@ -29,7 +29,7 @@ func TestDashboardMissingMeasurements(t *testing.T) {
 	if _, err := s.Update("pc1", func(m *Machine) error { m.Key = []byte("test"); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	server, err := (&Server{Store: s}).dashboard("127.0.0.1:7480")
+	server, err := (&Server{Store: s.Store}).dashboard("127.0.0.1:7480")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestDashboardPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := (&Server{Store: s}).dashboard("127.0.0.1:7480")
+	server, err := (&Server{Store: s.Store}).dashboard("127.0.0.1:7480")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestRelayTrafficRequiresAssignedID(t *testing.T) {
 func TestInventorySummaryRefresh(t *testing.T) {
 	st, keys := newStore(t)
 	m := invite(t, st, keys, "pc")
-	srv := Server{Store: st}
+	srv := Server{Store: st.Store}
 	for _, host := range []string{"first", "other"} {
 		inv := proto.Inventory{V: proto.Version, Network: proto.NetworkInfo{Meeting: []string{host}}}
 		hash := inv.Hash()

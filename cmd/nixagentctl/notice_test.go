@@ -35,11 +35,11 @@ func TestEvent(t *testing.T) {
 }
 
 func TestNoticeFile(t *testing.T) {
-	a := app{context.Background(), hub.Store{Dir: filepath.Join(t.TempDir(), "hub")}, t.TempDir()}
-	if err := a.store.Init([]string{"localhost:7443"}, a.keys); err != nil {
+	a := app{context.Background(), hub.Admin{Registry: hub.Store{Dir: filepath.Join(t.TempDir(), "hub")}}, t.TempDir()}
+	if err := a.store.Registry.(hub.Store).Init([]string{"localhost:7443"}, a.keys); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.store.SetNetwork([]string{"tcp://localhost:11020"}); err != nil {
+	if _, err := a.store.SetMeeting([]string{"tcp://localhost:11020"}); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "notice.json")

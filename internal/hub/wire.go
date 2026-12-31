@@ -1,0 +1,191 @@
+package hub
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/cheirekov/nixagent/internal/proto"
+)
+
+// The registry speaks JSON, one request and one answer per line. SSH decides who
+// may start it and protects the connection.
+
+const (
+	registryVersion = 1
+	maxRequest      = 1 << 20
+	maxAnswer       = 64 << 20
+)
+
+type request struct {
+	Action    string         `json:"action"`
+	ID        string         `json:"id,omitempty"`
+	Ref       string         `json:"ref,omitempty"`
+	To        string         `json:"to,omitempty"`
+	Project   string         `json:"project,omitempty"`
+	Check     string         `json:"check,omitempty"`
+	Hash      string         `json:"hash,omitempty"`
+	Token     string         `json:"token,omitempty"`
+	Network   string         `json:"network,omitempty"`
+	Pubkey    string         `json:"pubkey,omitempty"`
+	Name      string         `json:"name,omitempty"`
+	Note      string         `json:"note,omitempty"`
+	Addresses []string       `json:"addresses,omitempty"`
+	Seq       uint64         `json:"seq,omitempty"`
+	Trust     uint64         `json:"trust,omitempty"`
+	Limit     int            `json:"limit,omitempty"`
+	Force     bool           `json:"force,omitempty"`
+	Expires   *time.Time     `json:"expires,omitempty"`
+	Envelope  proto.Envelope `json:"envelope"`
+	Carrier   proto.Carrier  `json:"carrier"`
+	Machine   *Machine       `json:"machine,omitempty"`
+	Code      *JoinCode      `json:"code,omitempty"`
+}
+
+type answer struct {
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *wireError      `json:"error,omitempty"`
+}
+
+// wireError keeps the few errors that the administrator's half acts on.
+type wireError struct {
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message"`
+}
+
+var wireCodes = map[string]error{"taken": errTaken, "no-machine": errNoMachine, "not-found": os.ErrNotExist}
+
+func (e *wireError) Error() string { return e.Message }
+func (e *wireError) Unwrap() error { return wireCodes[e.Code] }
+
+type hello struct {
+	V    int       `json:"v"`
+	Time time.Time `json:"time"`
+}
+
+type action struct {
+	// change marks an action that may have happened although its answer was lost.
+	change bool
+	run    func(Store, request) (any, error)
+}
+
+func done(err error) (any, error) { return nil, err }
+
+// about reads something of one machine. The ID becomes part of a path, so it has
+// to be the whole ID of a machine in the registry.
+func about(run func(Store, request) (any, error)) func(Store, request) (any, error) {
+	return func(s Store, r request) (any, error) {
+		if _, err := s.byID(r.ID); err != nil {
+			return nil, err
+		}
+		return run(s, r)
+	}
+}
+
+// actions is all that a remote administrator can do. There is no general way to
+// write a file or to run a command.
+var actions = map[string]action{
+	"hello": {run: func(Store, request) (any, error) { return hello{registryVersion, time.Now().UTC()}, nil }},
+
+	"trust":     {run: func(s Store, r request) (any, error) { return s.Trust() }},
+	"hub-key":   {run: func(s Store, r request) (any, error) { return s.HubKey() }},
+	"machines":  {run: func(s Store, r request) (any, error) { return s.Machines() }},
+	"find":      {run: func(s Store, r request) (any, error) { return s.Find(r.Ref) }},
+	"views":     {run: func(s Store, r request) (any, error) { return s.Views() }},
+	"view":      {run: func(s Store, r request) (any, error) { return s.View(r.Ref) }},
+	"inventory": {run: about(func(s Store, r request) (any, error) { return s.Inventory(r.ID) })},
+	"releases":  {run: about(func(s Store, r request) (any, error) { return s.Releases(r.ID) })},
+	"release":   {run: about(func(s Store, r request) (any, error) { return s.StoredRelease(r.ID, r.Seq) })},
+	"result":    {run: about(func(s Store, r request) (any, error) { return s.Result(r.ID, r.Seq) })},
+	"results":   {run: about(func(s Store, r request) (any, error) { return s.Results(r.ID, r.Limit) })},
+	"relays":    {run: func(s Store, r request) (any, error) { return s.Relays() }},
+	"notice":    {run: func(s Store, r request) (any, error) { return s.Carrier() }},
+	"meeting":   {run: func(s Store, r request) (any, error) { return s.Meeting() }},
+	"waiting":   {run: func(s Store, r request) (any, error) { return s.Waiting() }},
+	"sample":    {run: about(func(s Store, r request) (any, error) { return s.Sample(r.ID, r.Seq) })},
+
+	"put-trust":   {true, func(s Store, r request) (any, error) { return done(s.PutTrust(r.Envelope)) }},
+	"put-release": {true, func(s Store, r request) (any, error) { return done(s.PutRelease(r.Envelope)) }},
+	"put-order":   {true, func(s Store, r request) (any, error) { return done(s.PutOrder(r.Envelope)) }},
+	"put-notice":  {true, func(s Store, r request) (any, error) { return done(s.PutNotice(r.Carrier)) }},
+
+	"claim": {true, func(s Store, r request) (any, error) { return s.ClaimMachine(r.Ref, r.Project) }},
+	"put-invite": {true, func(s Store, r request) (any, error) {
+		if r.Machine == nil || r.Expires == nil {
+			return nil, errIncomplete
+		}
+		return s.PutInvite(*r.Machine, r.Trust, r.Hash, *r.Expires)
+	}},
+	"put-network-key": {true, about(func(s Store, r request) (any, error) { return done(s.PutNetworkKey(r.ID, r.Hash, r.Pubkey)) })},
+	"put-join-code": {true, func(s Store, r request) (any, error) {
+		if r.Code == nil {
+			return nil, errIncomplete
+		}
+		return done(s.PutJoinCode(*r.Code, r.Trust, r.Network, r.Pubkey))
+	}},
+	"start-approval": {true, func(s Store, r request) (any, error) { return s.StartApproval(r.Check, r.Ref, r.Force) }},
+	"put-approval": {true, func(s Store, r request) (any, error) {
+		return s.PutApproval(r.Check, r.Ref, r.Force, r.Trust, r.Token)
+	}},
+	"reject":      {true, func(s Store, r request) (any, error) { return done(s.Reject(r.Check)) }},
+	"rename":      {true, about(func(s Store, r request) (any, error) { return s.Rename(r.ID, r.To) })},
+	"revoke":      {true, func(s Store, r request) (any, error) { return done(s.Revoke(r.Ref)) }},
+	"set-meeting": {true, func(s Store, r request) (any, error) { return s.SetMeeting(r.Addresses) }},
+	"add-relay": {true, func(s Store, r request) (any, error) {
+		return done(s.AddRelayForMachine(r.Name, r.Addresses, r.Note, r.Ref))
+	}},
+	"remove-relay":   {true, func(s Store, r request) (any, error) { return done(s.RemoveRelay(r.Name, r.Force)) }},
+	"stop-processes": {true, about(func(s Store, r request) (any, error) { return done(s.StopProcesses(r.ID, r.Seq)) })},
+}
+
+var errIncomplete = errors.New("заявката е непълна")
+
+// ServeRegistry answers one administrator until the input ends.
+func ServeRegistry(s Store, in io.Reader, out io.Writer) error {
+	lines := bufio.NewScanner(in)
+	lines.Buffer(nil, maxRequest)
+	for lines.Scan() {
+		data, err := json.Marshal(respond(s, lines.Bytes()))
+		if err != nil {
+			return err
+		}
+		if _, err := out.Write(append(data, '\n')); err != nil {
+			return err
+		}
+	}
+	return lines.Err()
+}
+
+func respond(s Store, line []byte) answer {
+	var r request
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&r)
+	var result any
+	if err != nil {
+		err = fmt.Errorf("неразбираема заявка, версиите на nixagentctl може да са различни: %w", err)
+	} else if a, known := actions[r.Action]; !known {
+		err = fmt.Errorf("регистърът не познава действието %q, обновете nixagentctl при него", r.Action)
+	} else {
+		result, err = a.run(s, r)
+	}
+	var data []byte
+	if err == nil {
+		data, err = json.Marshal(result)
+	}
+	if err != nil {
+		e := &wireError{Message: err.Error()}
+		for code, target := range wireCodes {
+			if errors.Is(err, target) {
+				e.Code = code
+			}
+		}
+		return answer{Error: e}
+	}
+	return answer{Result: data}
+}

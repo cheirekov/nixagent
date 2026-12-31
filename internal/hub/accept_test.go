@@ -161,14 +161,14 @@ func TestRegistryChecksJoinCode(t *testing.T) {
 	} {
 		c := good
 		change(&c)
-		if err := s.PutJoinCode(c, 1, "", nil); err == nil {
+		if err := s.PutJoinCode(c, 1, "", ""); err == nil {
 			t.Errorf("%s: прието", name)
 		}
 	}
-	if err := s.PutJoinCode(good, 1, "", nil); err != nil {
+	if err := s.PutJoinCode(good, 1, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutJoinCode(good, 1, "", nil); err == nil {
+	if err := s.PutJoinCode(good, 1, "", ""); err == nil {
 		t.Error("същият номер беше записан два пъти")
 	}
 }

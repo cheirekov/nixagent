@@ -148,34 +148,6 @@ func (s Store) saveTrust(t proto.Trust, keys string, recovery ed25519.PrivateKey
 	return files.WriteJSON(filepath.Join(keys, "trust.seq"), t.Seq)
 }
 
-// SignedTrust returns only what the recovery key has signed. The registry may
-// have been changed or restored from an old copy, so its readable part is ignored.
-func (s Store) SignedTrust(keys string) (proto.Trust, error) {
-	var t proto.Trust
-	stored, err := s.Trust()
-	if err != nil {
-		return t, err
-	}
-	var recovery []byte
-	if err := files.ReadJSON(filepath.Join(keys, "recovery.pub"), &recovery); err != nil {
-		return t, err
-	}
-	if stored.Envelope == nil {
-		return t, errors.New("доверието в управлението не е подписано")
-	}
-	if err := proto.Open(proto.DomainTrust, recovery, *stored.Envelope, &t); err != nil {
-		return t, fmt.Errorf("доверието в управлението е подменено: %w", err)
-	}
-	var seq uint64
-	if err := files.ReadJSON(filepath.Join(keys, "trust.seq"), &seq); err != nil {
-		return t, err
-	}
-	if t.Seq < seq {
-		return t, errors.New("доверието в управлението е по-старо от последното подписано")
-	}
-	return t, t.Validate()
-}
-
 func (s Store) Trust() (StoredTrust, error) {
 	var t StoredTrust
 	err := files.ReadJSON(s.path("trust.json"), &t)
@@ -183,55 +155,6 @@ func (s Store) Trust() (StoredTrust, error) {
 		return t, errors.New("няма управление в тази директория, започнете с nixagentctl init")
 	}
 	return t, err
-}
-
-// checkKeys finds keys that were replaced without signing a new trust document.
-func checkKeys(t proto.Trust, keys string) error {
-	for n, pub := range map[string][]byte{"release": t.Release, "operator": t.Operator} {
-		k, err := files.ReadKey(filepath.Join(keys, n+".key"))
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(files.Public(k), pub) {
-			return fmt.Errorf("ключът %s в управлението се различава от вашия, ако сте го сменили нарочно, изпълнете trust", n)
-		}
-	}
-	return nil
-}
-
-func linksFile(keys string) string { return filepath.Join(keys, "links.json") }
-
-// SaveLink remembers how the administrator builds a machine.
-func (s Store) SaveLink(keys, name string, l Link) error {
-	unlock, err := lockKeys(keys)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	m, err := s.Find(name)
-	if err != nil {
-		return err
-	}
-	links := map[string]Link{}
-	if err := files.ReadJSON(linksFile(keys), &links); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	l.Machine = m.ID
-	links[m.Ref()] = l
-	return files.WriteJSON(linksFile(keys), links)
-}
-
-// LoadLink returns an empty link for a machine that has none.
-func (s Store) LoadLink(keys string, m Machine) (Link, error) {
-	links := map[string]Link{}
-	if err := files.ReadJSON(linksFile(keys), &links); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Link{}, err
-	}
-	l, ok := links[m.Ref()]
-	if ok && l.Machine != m.ID {
-		return Link{}, fmt.Errorf("%s в управлението е друга машина, при умишлена смяна изпълнете link отново", m.Ref())
-	}
-	return l, nil
 }
 
 func (s Store) Machines() ([]Machine, error) {
@@ -354,20 +277,9 @@ func (s Store) Enroll(req proto.EnrollRequest, key []byte) error {
 
 func seqFile(seq uint64) string { return fmt.Sprintf("%012d.json", seq) }
 
-// SignedRelease reads a release from its signed form and ignores the readable copy.
-func (s Store) SignedRelease(id string, seq uint64, pub []byte) (proto.Release, error) {
-	var stored StoredRelease
-	var r proto.Release
-	if err := files.ReadJSON(s.machine(id, "releases", seqFile(seq)), &stored); err != nil {
-		return r, err
-	}
-	if err := proto.Open(proto.DomainRelease, pub, stored.Envelope, &r); err != nil {
-		return r, err
-	}
-	if r.Machine != id || r.Seq != seq {
-		return r, errors.New("записът на изданието е подменен")
-	}
-	return r, nil
+func (s Store) StoredRelease(id string, seq uint64) (StoredRelease, error) {
+	var r StoredRelease
+	return r, files.ReadJSON(s.machine(id, "releases", seqFile(seq)), &r)
 }
 
 func (s Store) Releases(id string) ([]proto.Release, error) {
@@ -490,7 +402,7 @@ func (s Store) Last(id string) *proto.Result {
 		return &r
 	}
 	// Registries from before that file have no process orders either.
-	if rs := s.Results(id, 1); len(rs) > 0 && !watched(rs[0].Action) {
+	if rs, _ := s.Results(id, 1); len(rs) > 0 && !watched(rs[0].Action) {
 		return &rs[0]
 	}
 	return nil
@@ -510,8 +422,12 @@ func (s Store) Result(id string, seq uint64) (proto.Result, error) {
 }
 
 // Results returns the newest answers, oldest first.
-func (s Store) Results(id string, limit int) []proto.Result {
-	names, _ := filepath.Glob(s.machine(id, "results", "*.json"))
+func (s Store) Results(id string, limit int) ([]proto.Result, error) {
+	names, err := filepath.Glob(s.machine(id, "results", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	limit = min(max(limit, 0), keepOrders)
 	sort.Strings(names)
 	out := []proto.Result{}
 	for _, n := range names[max(0, len(names)-limit):] {
@@ -520,7 +436,7 @@ func (s Store) Results(id string, limit int) []proto.Result {
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s Store) Status(id string) (Status, error) {
@@ -569,8 +485,7 @@ func (s Store) Revoke(name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.setCredential(m.ID, "")
-	return err
+	return s.dropCredential(m.ID)
 }
 
 type login struct {

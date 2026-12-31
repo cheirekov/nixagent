@@ -31,6 +31,8 @@ type View struct {
 	Last    *proto.Result
 	// Expected is the system the machine last confirmed, empty before that.
 	Expected string
+	// Applied lists the releases the machine has confirmed, oldest first.
+	Applied []uint64
 }
 
 func (s Store) view(m Machine, trust uint64, now time.Time) (View, error) {
@@ -38,7 +40,7 @@ func (s Store) view(m Machine, trust uint64, now time.Time) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	v := View{Machine: m, Status: st, Online: Online(st, now), Last: s.Last(m.ID)}
+	v := View{Machine: m, Status: st, Online: Online(st, now), Last: s.Last(m.ID), Applied: s.Applied(m.ID)}
 	if v.Expected, err = s.Expected(m.ID); err != nil {
 		return v, err
 	}
@@ -467,7 +469,7 @@ func (s *Server) dashboard(listen string) (*http.Server, error) {
 		from := now.Add(-periods[period])
 		data["V"], data["Inv"], data["Received"], data["Through"] = v, inv, stored.Seen, through
 		data["Charts"], data["Period"], data["Refresh"] = charts(s.Store.history(m.ID, from), from, now), period, 30
-		results := s.Store.Results(m.ID, 10)
+		results, _ := s.Store.Results(m.ID, 10)
 		slices.Reverse(results)
 		data["Results"] = results
 		return nil

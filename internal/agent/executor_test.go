@@ -19,7 +19,7 @@ import (
 
 type rig struct {
 	t        *testing.T
-	s        hub.Store
+	s        testHub
 	invite   proto.Invite
 	executor *Agent
 	launched int

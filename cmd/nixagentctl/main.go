@@ -11,11 +11,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -53,10 +51,12 @@ const usage = `nixagentctl <команда> [име] [настройки]
   config ИМЕ                      изтегля конфигурацията от машината
   trust [--addr ...]              нови адреси или ключове, подписани с ключа за възстановяване
   revoke ИМЕ                      отнема достъпа на машината
+  registry                        отговаря на --hub, пуска се от SSH при регистъра
   version
 
 ИМЕ е например office, acme/office за клиента acme, или ID на машината.
-Регистърът е в ~/.local/share/nixagent (NIXAGENT_DIR, --dir).
+Регистърът е в ~/.local/share/nixagent (NIXAGENT_DIR, --dir) или на друга машина,
+например --hub ssh://nixagent-hub@hub.example.com (NIXAGENT_HUB).
 Вашите ключове са в ~/.local/share/nixagent-keys (NIXAGENT_KEYS, --keys).
 `
 
@@ -73,31 +73,29 @@ func main() {
 
 type app struct {
 	ctx   context.Context
-	store hub.Store
+	store hub.Admin
 	keys  string
 }
 
 func command(cmd string, args []string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	dir, keys := os.Getenv("NIXAGENT_DIR"), os.Getenv("NIXAGENT_KEYS")
+	where, keys := place{os.Getenv("NIXAGENT_DIR"), os.Getenv("NIXAGENT_HUB")}, os.Getenv("NIXAGENT_KEYS")
 	if home, err := os.UserHomeDir(); err == nil {
-		if dir == "" {
-			dir = filepath.Join(home, ".local/share/nixagent")
+		if where.dir == "" {
+			where.dir = filepath.Join(home, ".local/share/nixagent")
 		}
 		if keys == "" {
 			keys = filepath.Join(home, ".local/share/nixagent-keys")
 		}
 	}
 	if cmd == "relay" {
-		return relayCommand(dir, args)
+		return relayCommand(where, args)
 	}
 	name := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		name, args = args[0], args[1:]
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	fs.StringVar(&dir, "dir", dir, "директория на управлението")
+	where.flags(fs)
 	fs.StringVar(&keys, "keys", keys, "директория с ключовете на администратора")
 	addr := fs.String("addr", "", "адреси за агентите, разделени със запетая")
 	listen := fs.String("listen", ":7443", "адрес за агентите")
@@ -144,11 +142,32 @@ func command(cmd string, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("излишен аргумент %q", fs.Arg(0))
 	}
+	if err := where.choose(fs); err != nil {
+		return err
+	}
 	// The servers run without the administrator's keys.
-	if dir == "" || keys == "" && cmd != "serve" && cmd != "network-serve" {
+	if where.dir == "" || keys == "" && cmd != "serve" && cmd != "network-serve" && cmd != "registry" {
 		return errors.New("посочете --dir и --keys")
 	}
-	a := app{ctx, hub.Store{Dir: dir}, keys}
+	here := hub.Store{Dir: where.dir}
+	switch cmd {
+	case "version":
+		fmt.Println(agent.AgentVersion)
+		return nil
+	case "init", "serve", "network-serve", "dashboard", "registry":
+		if err := where.local(cmd); err != nil {
+			return err
+		}
+	}
+	if cmd == "registry" {
+		return hub.ServeRegistry(here, os.Stdin, os.Stdout)
+	}
+	ctx, registry, done, err := where.open()
+	if err != nil {
+		return err
+	}
+	defer done()
+	a := app{ctx, hub.Admin{Registry: registry}, keys}
 	if cmd != "approve" && cmd != "reject" {
 		name = full(name, *tenant)
 	}
@@ -166,18 +185,15 @@ func command(cmd string, args []string) error {
 	}
 
 	switch cmd {
-	case "version":
-		fmt.Println(agent.AgentVersion)
-		return nil
 	case "init":
 		addrs, err := addresses(*addr)
 		if err != nil {
 			return err
 		}
-		if err := a.store.Init(addrs, keys); err != nil {
+		if err := here.Init(addrs, keys); err != nil {
 			return err
 		}
-		fmt.Printf("Регистър: %s\nВашите ключове: %s\n\nПреместете recovery.key на флашка и направете копие на двете директории.\nБез recovery.key адресите и ключовете по машините не могат да се сменят отдалечено.\n", dir, keys)
+		fmt.Printf("Регистър: %s\nВашите ключове: %s\n\nПреместете recovery.key на флашка и направете копие на двете директории.\nБез recovery.key адресите и ключовете по машините не могат да се сменят отдалечено.\n", where.dir, keys)
 		return nil
 	case "notice":
 		return a.notice(sources, *out)
@@ -185,7 +201,7 @@ func command(cmd string, args []string) error {
 		if *peers == "" {
 			return errors.New("посочете --peers, например tcp://hub.example.com:11020")
 		}
-		n, err := a.store.SetNetwork(strings.Split(*peers, ","))
+		n, err := a.store.SetMeeting(strings.Split(*peers, ","))
 		if err != nil {
 			return err
 		}
@@ -207,11 +223,11 @@ func command(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		return a.store.ServeNetwork(ctx, bin, port)
+		return here.ServeNetwork(ctx, bin, port)
 	case "serve":
-		return (&hub.Server{Store: a.store}).Serve(ctx, *listen, *web)
+		return (&hub.Server{Store: here}).Serve(ctx, *listen, *web)
 	case "dashboard":
-		secret, err := a.store.NewLogin()
+		secret, err := here.NewLogin()
 		if err != nil {
 			return err
 		}
@@ -362,7 +378,7 @@ func absoluteFlake(ref string) string {
 }
 
 func (a app) list(tenant string, asJSON bool) error {
-	views, err := a.store.Overview(time.Now())
+	views, err := a.store.Views()
 	if err != nil {
 		return err
 	}
@@ -405,32 +421,25 @@ func (a app) list(tenant string, asJSON bool) error {
 }
 
 func (a app) show(name string) error {
-	m, err := a.store.Find(name)
+	v, err := a.store.View(name)
 	if err != nil {
 		return err
 	}
-	views, err := a.store.Overview(time.Now())
+	releases, err := a.store.Releases(v.Machine.ID)
 	if err != nil {
 		return err
 	}
-	for _, v := range views {
-		if v.Machine.ID != m.ID {
-			continue
-		}
-		releases, err := a.store.Releases(v.Machine.ID)
-		if err != nil {
-			return err
-		}
-		v.Machine.InviteHash, v.Machine.UsedInvite = "", ""
-		results := a.store.Results(v.Machine.ID, 10)
-		for i := range results {
-			results[i].Data = nil
-		}
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(map[string]any{"machine": v.Machine, "status": v.Status, "alarms": v.Alarms, "releases": releases, "results": results})
+	v.Machine.InviteHash, v.Machine.UsedInvite = "", ""
+	results, err := a.store.Results(v.Machine.ID, 10)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("няма машина %q", name)
+	for i := range results {
+		results[i].Data = nil
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(map[string]any{"machine": v.Machine, "status": v.Status, "alarms": v.Alarms, "releases": releases, "results": results})
 }
 
 func (a app) key(name string) (ed25519.PrivateKey, error) {
@@ -516,11 +525,11 @@ func (a app) deliver(name, path, note string, apply, noPublish, rename, replace 
 		}
 		host, _ := os.ReadFile(filepath.Join(path, "etc/hostname"))
 		r.Hostname = strings.TrimSpace(string(host))
-		st, err := a.store.Status(m.ID)
+		v, err := a.store.View(m.ID)
 		if err != nil {
 			return err
 		}
-		if now := st.Report.Hostname; now != "" && now != r.Hostname {
+		if now := v.Status.Report.Hostname; now != "" && now != r.Hostname {
 			if !rename {
 				return fmt.Errorf("системата е за %q, а машината се казва %q, при умишлена смяна добавете --rename", r.Hostname, now)
 			}
@@ -560,18 +569,15 @@ func (a app) deliver(name, path, note string, apply, noPublish, rename, replace 
 // base is the system an update may replace. A system that was put in place on
 // the machine itself is replaced only when the administrator says so.
 func (a app) base(m hub.Machine, replace bool) (string, error) {
-	st, err := a.store.Status(m.ID)
+	v, err := a.store.View(m.ID)
 	if err != nil {
 		return "", err
 	}
+	st := v.Status
 	if st.Report.System == "" {
 		return "", fmt.Errorf("%s още не е съобщила коя система ползва", m.Ref())
 	}
-	expected, err := a.store.Expected(m.ID)
-	if err != nil {
-		return "", err
-	}
-	if expected != "" && expected != st.Report.System && !replace {
+	if v.Expected != "" && v.Expected != st.Report.System && !replace {
 		return "", fmt.Errorf("%s работи със система, сложена на място: %s. Проверете дали вашата конфигурация съдържа тази промяна и добавете --replace-local", m.Ref(), hub.Short(st.Report.System))
 	}
 	return st.Report.System, nil
@@ -580,7 +586,7 @@ func (a app) base(m hub.Machine, replace bool) (string, error) {
 // rollback signs a new release for an earlier path. Machines never accept an
 // older number, so a captured old release cannot bring back a vulnerable system.
 func (a app) rollback(name string, seq uint64, replace bool, valid, wait time.Duration) error {
-	m, err := a.store.Find(name)
+	v, err := a.store.View(name)
 	if err != nil {
 		return err
 	}
@@ -589,7 +595,7 @@ func (a app) rollback(name string, seq uint64, replace bool, valid, wait time.Du
 		return err
 	}
 	// Only systems that the machine has confirmed are worth returning to.
-	applied := a.store.Applied(m.ID)
+	m, applied := v.Machine, v.Applied
 	if len(applied) == 0 {
 		return errors.New("няма издание, потвърдено от машината")
 	}

@@ -11,7 +11,7 @@ import (
 
 func TestServeNetworkFollowsNewPeers(t *testing.T) {
 	dir := t.TempDir()
-	s := Store{Dir: filepath.Join(dir, "hub")}
+	s := open(t, Store{Dir: filepath.Join(dir, "hub")})
 	if err := s.Init([]string{"localhost:7443"}, filepath.Join(dir, "keys")); err != nil {
 		t.Fatal(err)
 	}

@@ -10,17 +10,17 @@ import (
 	"github.com/cheirekov/nixagent/internal/proto"
 )
 
-func newStore(t *testing.T) (Store, string) {
+func newStore(t *testing.T) (testHub, string) {
 	t.Helper()
 	s := Store{Dir: filepath.Join(t.TempDir(), "hub")}
 	keys := s.Dir + "-keys"
 	if err := s.Init([]string{"127.0.0.1:1"}, keys); err != nil {
 		t.Fatal(err)
 	}
-	return s, keys
+	return open(t, s), keys
 }
 
-func invite(t *testing.T, s Store, keys, ref string) Machine {
+func invite(t *testing.T, s testHub, keys, ref string) Machine {
 	t.Helper()
 	_, m, err := s.Invite(ref, "test", keys, time.Hour)
 	if err != nil {

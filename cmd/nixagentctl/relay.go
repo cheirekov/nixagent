@@ -14,7 +14,7 @@ import (
 	"github.com/cheirekov/nixagent/internal/hub"
 )
 
-func relayCommand(dir string, args []string) error {
+func relayCommand(where place, args []string) error {
 	usage := errors.New("използвайте relay list [--json], add ИМЕ --peers АДРЕСИ [--note БЕЛЕЖКА] [--machine ИМЕ], remove ИМЕ [--force] или install --as nixos|linux|docker|nix [--host АДРЕС] [--network ДРУГА-МРЕЖА]...")
 	if len(args) == 0 {
 		return usage
@@ -22,7 +22,7 @@ func relayCommand(dir string, args []string) error {
 	action, args := args[0], args[1:]
 	fs := flag.NewFlagSet("relay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&dir, "dir", dir, "директория на управлението")
+	where.flags(fs)
 	var name, peers, note, format, host, machine string
 	var force, asJSON bool
 	var others []string
@@ -48,10 +48,21 @@ func relayCommand(dir string, args []string) error {
 	default:
 		return usage
 	}
-	if fs.Parse(args) != nil || fs.NArg() != 0 || dir == "" {
+	if fs.Parse(args) != nil || fs.NArg() != 0 || where.dir == "" {
 		return usage
 	}
-	s := hub.Store{Dir: dir}
+	if err := where.choose(fs); err != nil {
+		return err
+	}
+	if action == "install" && format == "" {
+		_, err := fmt.Print(relayChoice)
+		return err
+	}
+	_, s, done, err := where.open()
+	if err != nil {
+		return err
+	}
+	defer done()
 	switch action {
 	case "list":
 		list, err := s.Relays()
@@ -63,11 +74,7 @@ func relayCommand(dir string, args []string) error {
 		}
 		return printRelays(os.Stdout, list)
 	case "install":
-		if format == "" {
-			_, err := fmt.Print(relayChoice)
-			return err
-		}
-		n, err := s.Network()
+		n, err := s.Meeting()
 		if err != nil {
 			return err
 		}
