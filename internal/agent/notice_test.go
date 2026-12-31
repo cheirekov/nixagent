@@ -140,7 +140,10 @@ func TestNotice(t *testing.T) {
 	if err := files.WriteJSON(filepath.Join(s.Dir, "notice.json"), c); err != nil {
 		t.Fatal(err)
 	}
-	_, restored, err := s.SignNotice(keys(s), nil)
+	if _, _, err := s.SignNotice(keys(s), nil); err == nil {
+		t.Fatal("възстановеното копие връща стари източници")
+	}
+	_, restored, err := s.SignNotice(keys(s), newDoc.Sources)
 	if err != nil || restored.Seq <= newDoc.Seq {
 		t.Fatal("повторен номер след възстановяване", err)
 	}

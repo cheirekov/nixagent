@@ -132,7 +132,7 @@ func (s Admin) SignNotice(keys string, sources []string) (c proto.Carrier, n pro
 
 // errOldNotice protects the independent channels. Without the last notice they
 // would be lost in silence.
-var errOldNotice = errors.New("регистърът не показва последното подписано известие, затова източниците му са неизвестни. Изпълнете notice и ги посочете с --sources")
+var errOldNotice = errors.New("регистърът не показва последното подписано известие, затова източниците му са неизвестни. Изпълнете notice и ги посочете с --sources, а ако няма такива, с --sources \"\"")
 
 func (s Admin) signNotice(keys string, chosen *[]string) (proto.Carrier, proto.Notice, error) {
 	var c proto.Carrier

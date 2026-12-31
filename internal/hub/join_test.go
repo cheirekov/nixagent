@@ -224,7 +224,7 @@ func TestInterruptedApprovalIsRepeated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.Approve(j.Check, "", keys, false)
+	first, err := s.Approve(j.Check, "/pc1", keys, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func TestInterruptedApprovalIsRepeated(t *testing.T) {
 	if err := s.saveJoining(j); err != nil {
 		t.Fatal(err)
 	}
-	again, err := s.Approve(j.Check, "", keys, false)
+	again, err := s.Approve(j.Check, "/pc1", keys, false)
 	if err != nil || again.ID != first.ID {
 		t.Fatalf("%v %v", again.ID, err)
 	}

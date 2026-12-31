@@ -154,6 +154,7 @@ func TestAnswersOfAHostileRegistry(t *testing.T) {
 	}{
 		"път като ID":         {machine("../../x", "pc1"), find("pc1"), false},
 		"невъзможно име":      {machine(a, "a;b"), find("a;b"), false},
+		"огромна машина":      {machine(a, strings.Repeat("x", maxOrdinary)), find("pc1"), false},
 		"друго ID":            {machine(b, "pc1"), find(a), false},
 		"друго име":           {machine(b, "pc2"), find("pc1"), false},
 		"име вместо ID":       {machine(b, a), find(a), false},

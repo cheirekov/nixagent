@@ -135,6 +135,9 @@ func (r *Remote) exchange(q request, accept func(json.RawMessage) error) error {
 		e.Message = oneLine(e.Message)
 		return e
 	}
+	if o.err == nil && !largeAnswers[q.Action] && len(o.answer.Result) > maxOrdinary {
+		o.err = errors.New("отговорът е твърде дълъг")
+	}
 	if o.err == nil {
 		o.err = accept(o.answer.Result)
 	}

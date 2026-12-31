@@ -38,6 +38,10 @@ func (l *liar) View(ref string) (View, error) {
 	}
 	return v, err
 }
+func (l *liar) Machines() ([]Machine, error) {
+	all, err := l.Registry.Machines()
+	return slices.DeleteFunc(all, func(m Machine) bool { return m.ID == l.hide }), err
+}
 func (l *liar) Views() ([]View, error) {
 	all, err := l.Registry.Views()
 	return slices.DeleteFunc(all, func(v View) bool { return v.Machine.ID == l.hide }), err
@@ -133,6 +137,9 @@ func TestKnownMachineIsNotReplaced(t *testing.T) {
 	views, err := a.Views()
 	if err != nil || len(views) != 2 || !strings.Contains(strings.Join(views[1].Alarms, ""), "не показва") {
 		t.Error("скрита машина не се вижда", err, views)
+	}
+	if all, err := a.Machines(); err != nil || len(all) != 2 || len(all[1].Key) == 0 {
+		t.Error("скритата машина изглежда свободна", err, all)
 	}
 }
 
@@ -293,6 +300,9 @@ func TestApprovalFixesTheKey(t *testing.T) {
 	two := join(21, "pc2").Check
 	if _, err := a.Approve(two, "", keys, false); err == nil || !strings.Contains(err.Error(), "--name acme/pc2") {
 		t.Error("клиентът е избран от регистъра", err)
+	}
+	if all, _ := s.Machines(); len(all) != 1 {
+		t.Error("отказаното одобрение остави машина", len(all))
 	}
 	m, err := a.Approve(two, "acme/pc2", keys, false)
 	if err != nil {

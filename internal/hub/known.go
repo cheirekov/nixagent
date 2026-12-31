@@ -217,21 +217,30 @@ func (k *Known) checked(ref string, m *Machine) error {
 	})
 }
 
-// Machines shows the known key of a machine whose key the registry has left
-// out, so that a command cannot take it for a new one.
+// Machines adds the known machines and keys that the registry has left out, so
+// that a command cannot take a known machine for a new one.
 func (k *Known) Machines() ([]Machine, error) {
 	all, err := k.Registry.Machines()
 	if err != nil {
 		return nil, err
 	}
-	return all, k.change(func(have *memory) error {
+	err = k.change(func(have *memory) error {
+		seen := map[string]bool{}
 		for i := range all {
+			seen[all[i].ID] = true
 			if e := have.Machines[all[i].ID]; e != nil && len(all[i].Key) == 0 {
 				all[i].Key = e.Key
 			}
 		}
+		for id, e := range have.Machines {
+			if !seen[id] {
+				all = append(all, Machine{ID: id, Tenant: e.Tenant, Name: e.Name, Project: e.Project, Number: e.Number, Key: e.Key})
+			}
+		}
+		sort.SliceStable(all, func(i, j int) bool { return all[i].Ref() < all[j].Ref() })
 		return nil
 	})
+	return all, err
 }
 
 func (k *Known) Find(ref string) (Machine, error) {
@@ -311,6 +320,12 @@ func (k *Known) PutInvite(m Machine, trust uint64, hash string, expires time.Tim
 // StartApproval checks the machine behind the request before anything is signed
 // for it. The person has compared the check value, so the key is known already.
 func (k *Known) StartApproval(check, ref string, reinstall bool) (Approval, error) {
+	tenant, name, exact := strings.Cut(ref, "/")
+	// Only the registry knows which code the machine has used, and with it the
+	// client. So the person writes the whole name, before anything is reserved.
+	if !exact && !k.adopt {
+		return Approval{}, k.nameFirst(check, ref)
+	}
 	a, err := k.Registry.StartApproval(check, ref, reinstall)
 	if err != nil {
 		return a, err
@@ -319,7 +334,6 @@ func (k *Known) StartApproval(check, ref string, reinstall bool) (Approval, erro
 	if plainCheck(proto.JoinCheck(key)) != plainCheck(check) {
 		return a, errors.New("регистърът показа друга машина за този код за сверка")
 	}
-	tenant, name, exact := strings.Cut(ref, "/")
 	if !exact {
 		tenant, name = a.Joining.Tenant, ref
 	}
@@ -328,15 +342,6 @@ func (k *Known) StartApproval(check, ref string, reinstall bool) (Approval, erro
 	}
 	if a.Machine.Tenant != tenant || a.Machine.Name != name {
 		return a, errors.New("регистърът избра друго име за тази машина")
-	}
-	// Only the registry knows which code the machine has used, and with it the
-	// client. So the person names the client, or the machine to be replaced.
-	if !k.adopt && !exact && (tenant != "" || reinstall) {
-		full := a.Machine.Ref()
-		if tenant == "" {
-			full = "/" + full
-		}
-		return a, fmt.Errorf("според регистъра машината е %s, проект %s. Нищо не е подписано. Ако това е вярно, потвърдете с --name %s", a.Machine.Ref(), a.Machine.Project, full)
 	}
 	err = k.change(func(have *memory) error {
 		if err := k.created(have, &a.Machine, a.Joining.Project); err != nil {
@@ -350,6 +355,31 @@ func (k *Known) StartApproval(check, ref string, reinstall bool) (Approval, erro
 		return nil
 	})
 	return a, err
+}
+
+// nameFirst suggests the whole name from what the registry shows.
+func (k *Known) nameFirst(check, name string) error {
+	all, err := k.Registry.Waiting()
+	if err != nil {
+		return err
+	}
+	for _, j := range all {
+		if plainCheck(j.Check) != plainCheck(check) {
+			continue
+		}
+		if name == "" {
+			name = strings.ToLower(j.Hostname)
+		}
+		if !nameRe.MatchString(name) {
+			name = "ИМЕ"
+		}
+		client := "за клиент " + j.Tenant
+		if j.Tenant == "" {
+			client = "без клиент"
+		}
+		return fmt.Errorf("според регистъра машината е %s, проект %s. Нищо не е подписано. Ако това е вярно, потвърдете с --name %s/%s", client, j.Project, j.Tenant, name)
+	}
+	return errors.New("няма чакаща машина с такъв код за сверка")
 }
 
 func (k *Known) PutApproval(check, ref string, reinstall bool, trust uint64, token string) (Machine, error) {

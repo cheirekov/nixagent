@@ -23,7 +23,12 @@ const (
 	maxAnswer = 32 << 20
 	// maxList keeps many small elements from taking far more memory than text.
 	maxList = 10000
+	// maxOrdinary is for the answers that do not grow with the number of
+	// machines, releases and results.
+	maxOrdinary = 2 << 20
 )
+
+var largeAnswers = map[string]bool{"machines": true, "views": true, "releases": true, "result": true, "results": true}
 
 type request struct {
 	Action    string         `json:"action"`
