@@ -27,6 +27,10 @@ func ParseRef(ref string) (tenant, name string, err error) {
 	if !nameRe.MatchString(name) || tenant != "" && !nameRe.MatchString(tenant) {
 		return "", "", errors.New("името е като office или acme/office, с малки латински букви, цифри и тире")
 	}
+	// It would be read as the ID of a machine.
+	if machineID.MatchString(name) {
+		return "", "", errors.New("името не може да изглежда като ID на машина")
+	}
 	return tenant, name, nil
 }
 
@@ -37,6 +41,10 @@ func (s Store) Find(ref string) (Machine, error) {
 	if err != nil {
 		return Machine{}, err
 	}
+	return resolve(all, ref)
+}
+
+func resolve(all []Machine, ref string) (Machine, error) {
 	var found, prefix []Machine
 	tenant, name, exact := strings.Cut(ref, "/")
 	for _, m := range all {

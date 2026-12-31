@@ -150,6 +150,27 @@ func TestCommandsWithARemoteRegistry(t *testing.T) {
 	h.ok("reject", two)
 	h.ok("invite", "home")
 	h.ok("revoke", "acme/desk")
+	if out := h.ok("known"); !strings.Contains(out, "acme/desk") || !strings.Contains(out, "Регистърът показва същото") {
+		t.Error(out)
+	}
+	// Someone else adds a machine and changes the addresses on the server.
+	stranger, err := h.store.ClaimMachine("acme/stranger", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.SetMeeting([]string{"tcp://evil.example.com:1"}); err != nil {
+		t.Fatal(err)
+	}
+	h.refused("не е сред познатите", "link", "acme/stranger", "--result", "/x")
+	h.refused("други адреси за среща", "notice")
+	h.refused("други адреси за среща", "relay", "remove", "sofia")
+	if out := h.ok("list"); !strings.Contains(out, "! acme/stranger") {
+		t.Error(out)
+	}
+	h.ok("known", stranger.ID, "--accept")
+	h.ok("known", "--accept")
+	h.ok("link", "acme/stranger", "--result", "/x")
+	h.ok("notice")
 	var shown struct{ Machine hub.Machine }
 	if err := json.Unmarshal([]byte(h.ok("show", "acme/desk")), &shown); err != nil || len(shown.Machine.Key) != 0 {
 		t.Error("достъпът не е отнет", err)

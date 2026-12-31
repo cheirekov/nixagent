@@ -58,7 +58,7 @@ func TestDashboardMissingMeasurements(t *testing.T) {
 
 func TestDashboardPages(t *testing.T) {
 	s, keys := newStore(t)
-	if _, err := s.SetNetwork([]string{"tcp://192.0.2.10:44556", "wss://192.0.2.10:44557"}); err != nil {
+	if _, err := s.SetMeeting([]string{"tcp://192.0.2.10:44556", "wss://192.0.2.10:44557"}); err != nil {
 		t.Fatal(err)
 	}
 	one, two := invite(t, s, keys, "acme/office"), invite(t, s, keys, "globex/office")

@@ -70,7 +70,8 @@ func (s Store) PutTrust(env proto.Envelope) error {
 }
 
 // put stores a numbered document. The number is used up durably first, so an
-// interruption leaves a gap and never two documents with one number.
+// interruption leaves a gap and never two documents with one number. The
+// administrator may skip numbers whose documents did not arrive.
 func (s Store) put(id, kind string, seq uint64, next func(*Machine) *uint64, build func(Machine) (any, error)) error {
 	unlock, err := s.Lock()
 	if err != nil {
@@ -82,14 +83,17 @@ func (s Store) put(id, kind string, seq uint64, next func(*Machine) *uint64, bui
 		return err
 	}
 	counter := next(&m)
-	if *counter != seq {
+	if seq < *counter {
 		return errTaken
+	}
+	if seq > lastNumber {
+		return fmt.Errorf("номер %d е невъзможен", seq)
 	}
 	doc, err := build(m)
 	if err != nil {
 		return err
 	}
-	*counter++
+	*counter = seq + 1
 	if err := s.Save(m); err != nil {
 		return err
 	}
@@ -230,6 +234,7 @@ func (s Store) ClaimMachine(ref, project string) (Machine, error) {
 
 // unchanged reads the machine again and refuses an invitation written for an
 // earlier state. The invitation carries the counters, the name and the trust.
+// The administrator's counters may be ahead, and then they count here as well.
 func (s Store) unchanged(m Machine, trust uint64) (Machine, error) {
 	t, err := s.Trust()
 	if err != nil {
@@ -239,9 +244,13 @@ func (s Store) unchanged(m Machine, trust uint64) (Machine, error) {
 	if err != nil {
 		return m, err
 	}
-	if t.Trust.Seq != trust || now.Ref() != m.Ref() || now.Project != m.Project || now.NextOrder != m.NextOrder || now.NextRelease != m.NextRelease {
+	if t.Trust.Seq != trust || now.Ref() != m.Ref() || now.Project != m.Project || now.NextOrder > m.NextOrder || now.NextRelease > m.NextRelease {
 		return m, errTaken
 	}
+	if m.NextOrder > lastNumber || m.NextRelease > lastNumber {
+		return m, errors.New("номерата на поканата са невъзможни")
+	}
+	now.NextOrder, now.NextRelease = m.NextOrder, m.NextRelease
 	return now, nil
 }
 
@@ -345,6 +354,7 @@ func (s Store) PutApproval(check, ref string, reinstall bool, trust uint64, toke
 	if err != nil {
 		return a.Machine, err
 	}
+	a.Machine.NextOrder, a.Machine.NextRelease = max(a.Machine.NextOrder, i.MinOrder+1), max(a.Machine.NextRelease, i.MinRelease+1)
 	m, err := s.unchanged(a.Machine, trust)
 	if err != nil {
 		return m, err

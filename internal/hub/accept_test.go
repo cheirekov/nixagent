@@ -22,42 +22,44 @@ func TestRegistryAcceptsOnlyTheNextSignedDocument(t *testing.T) {
 	}
 	release, _ := files.ReadKey(filepath.Join(keys, "release.key"))
 	operator, _ := files.ReadKey(filepath.Join(keys, "operator.key"))
+	// The record of the administrator would refuse some of these by itself.
+	raw := s.Registry.(*Known).Registry
 	order := func() proto.Order {
-		now, _ := s.Find("pc1")
+		now, _ := raw.Find("pc1")
 		return proto.Order{V: proto.Version, Machine: m.ID, Project: "test", Seq: now.NextOrder, Created: time.Now().UTC(), Expires: time.Now().Add(time.Hour).UTC(), Action: proto.ActionConfig}
 	}
 	good, _ := proto.Sign(proto.DomainOrder, operator, order())
-	if err := s.PutOrder(good); err == nil || !strings.Contains(err.Error(), "не е регистрирана") {
+	if err := raw.PutOrder(good); err == nil || !strings.Contains(err.Error(), "не е регистрирана") {
 		t.Fatal("поръчка за нерегистрирана машина", err)
 	}
 	if _, err := s.Update("pc1", func(m *Machine) error { m.Key = bytes.Repeat([]byte{1}, 32); return nil }); err != nil {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*proto.Order){
-		"бъдещ номер": func(o *proto.Order) { o.Seq++ },
-		"друг проект": func(o *proto.Order) { o.Project = "other" },
-		"кратко ID":   func(o *proto.Order) { o.Machine = m.Short() },
-		"по име":      func(o *proto.Order) { o.Machine = "pc1" },
-		"без издание": func(o *proto.Order) { o.Action, o.Release = proto.ActionApply, 7 },
+		"край на номерата": func(o *proto.Order) { o.Seq = lastNumber + 1 },
+		"друг проект":      func(o *proto.Order) { o.Project = "other" },
+		"кратко ID":        func(o *proto.Order) { o.Machine = m.Short() },
+		"по име":           func(o *proto.Order) { o.Machine = "pc1" },
+		"без издание":      func(o *proto.Order) { o.Action, o.Release = proto.ActionApply, 7 },
 	} {
 		o := order()
 		change(&o)
 		env, _ := proto.Sign(proto.DomainOrder, operator, o)
-		if err := s.PutOrder(env); err == nil {
+		if err := raw.PutOrder(env); err == nil {
 			t.Errorf("%s: прието", name)
 		}
 	}
 	foreign, _ := proto.Sign(proto.DomainOrder, release, order())
-	if err := s.PutOrder(foreign); err == nil {
+	if err := raw.PutOrder(foreign); err == nil {
 		t.Error("прие поръчка с ключа за издания")
 	}
-	if now, _ := s.Find("pc1"); now.NextOrder != 1 {
+	if now, _ := raw.Find("pc1"); now.NextOrder != 1 {
 		t.Error("отказан документ изразходва номер", now.NextOrder)
 	}
-	if err := s.PutOrder(good); err != nil {
+	if err := raw.PutOrder(good); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PutOrder(good); err == nil {
+	if err := raw.PutOrder(good); err == nil {
 		t.Error("една поръчка беше приета два пъти")
 	}
 }
@@ -105,7 +107,7 @@ func TestRegistryRefusesOldTrustAndNotice(t *testing.T) {
 	if err := s.PutTrust(*first.Envelope); err == nil {
 		t.Error("прие старо доверие")
 	}
-	if _, err := s.SetNetwork([]string{"tcp://one.example:1"}); err != nil {
+	if _, err := s.SetMeeting([]string{"tcp://one.example:1"}); err != nil {
 		t.Fatal(err)
 	}
 	old, _, err := s.SignNotice(keys, nil)
@@ -115,14 +117,14 @@ func TestRegistryRefusesOldTrustAndNotice(t *testing.T) {
 	if err := s.PutNotice(old); err != nil {
 		t.Error("отказа същото известие", err)
 	}
-	s.SetNetwork([]string{"tcp://two.example:1"})
+	s.SetMeeting([]string{"tcp://two.example:1"})
 	if err := s.PutNotice(old); err == nil {
 		t.Error("прие известие за стари адреси")
 	}
 	if _, _, err := s.SignNotice(keys, nil); err != nil {
 		t.Fatal(err)
 	}
-	s.SetNetwork([]string{"tcp://one.example:1"})
+	s.SetMeeting([]string{"tcp://one.example:1"})
 	if err := s.PutNotice(old); err == nil {
 		t.Error("прие известие със стар номер")
 	}

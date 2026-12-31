@@ -85,7 +85,7 @@ func TestMoveKeepsIdentityAndLink(t *testing.T) {
 
 func TestJoinCodeLimits(t *testing.T) {
 	s, keys := newStore(t)
-	if _, err := s.SetNetwork([]string{"tcp://relay.example.com:44556"}); err != nil {
+	if _, err := s.SetMeeting([]string{"tcp://relay.example.com:44556"}); err != nil {
 		t.Fatal(err)
 	}
 	token, c, err := s.NewJoinCode("acme", "test", keys, 1, time.Hour)

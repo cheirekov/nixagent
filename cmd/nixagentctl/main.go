@@ -40,6 +40,7 @@ const usage = `nixagentctl <команда> [име] [настройки]
   relay list|add|remove|install   сървъри за среща и проверка на връзката
   network-serve                   пуска нейния край при управлението
   list [--tenant КЛИЕНТ]          всички машини и аларми
+  known [ID --accept|--forget]    познатите машини и разликите с регистъра, --accept без ID приема адресите за среща
   show ИМЕ                        подробности, издания и последни задачи
   inventory ИМЕ [--json]          мрежа, услуги и пакети
   link ИМЕ --flake ... | --result ...   свързва машината с нейната конфигурация
@@ -88,7 +89,7 @@ func command(cmd string, args []string) error {
 		}
 	}
 	if cmd == "relay" {
-		return relayCommand(where, args)
+		return relayCommand(where, keys, args)
 	}
 	name := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -133,6 +134,8 @@ func command(cmd string, args []string) error {
 	wait := fs.Duration("wait", 15*time.Minute, "колко да се чака резултат")
 	recovery := fs.String("recovery-key", "", "файл с ключа за възстановяване")
 	newHub := fs.Bool("new-hub-key", false, "потвърди умишлена смяна на ключа на управлението")
+	accept := fs.Bool("accept", false, "приема това, което регистърът показва сега")
+	forget := fs.Bool("forget", false, "маха машината от познатите")
 	replace := fs.Bool("replace-local", false, "смени и система, която е сложена на място, извън nixagent")
 	once := fs.Bool("once", false, "само една проба")
 	asJSON := fs.Bool("json", false, "изход като JSON")
@@ -167,8 +170,8 @@ func command(cmd string, args []string) error {
 		return err
 	}
 	defer done()
-	a := app{ctx, hub.Admin{Registry: registry}, keys}
-	if cmd != "approve" && cmd != "reject" {
+	a := app{ctx, hub.Admin{Registry: hub.Remember(registry, keys)}, keys}
+	if cmd != "approve" && cmd != "reject" && cmd != "known" {
 		name = full(name, *tenant)
 	}
 	need := func() error {
@@ -256,6 +259,8 @@ func command(cmd string, args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(t.Envelope)
 	case "list":
 		return a.list(*tenant, *asJSON)
+	case "known":
+		return a.known(name, *accept, *forget)
 	case "join-code":
 		return a.joinCode(*tenant, *project, *mode, *out, *limit, lifetime(72*time.Hour))
 	case "pending":

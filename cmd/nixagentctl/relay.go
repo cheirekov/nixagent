@@ -14,7 +14,7 @@ import (
 	"github.com/cheirekov/nixagent/internal/hub"
 )
 
-func relayCommand(where place, args []string) error {
+func relayCommand(where place, keys string, args []string) error {
 	usage := errors.New("използвайте relay list [--json], add ИМЕ --peers АДРЕСИ [--note БЕЛЕЖКА] [--machine ИМЕ], remove ИМЕ [--force] или install --as nixos|linux|docker|nix [--host АДРЕС] [--network ДРУГА-МРЕЖА]...")
 	if len(args) == 0 {
 		return usage
@@ -23,6 +23,7 @@ func relayCommand(where place, args []string) error {
 	fs := flag.NewFlagSet("relay", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	where.flags(fs)
+	fs.StringVar(&keys, "keys", keys, "директория с ключовете на администратора")
 	var name, peers, note, format, host, machine string
 	var force, asJSON bool
 	var others []string
@@ -58,11 +59,12 @@ func relayCommand(where place, args []string) error {
 		_, err := fmt.Print(relayChoice)
 		return err
 	}
-	_, s, done, err := where.open()
+	_, registry, done, err := where.open()
 	if err != nil {
 		return err
 	}
 	defer done()
+	s := hub.Remember(registry, keys)
 	switch action {
 	case "list":
 		list, err := s.Relays()

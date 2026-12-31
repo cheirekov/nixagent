@@ -166,7 +166,7 @@ func TestRelayRotationGuard(t *testing.T) {
 	for _, signed := range []bool{false, true} {
 		s, keys := newStore(t)
 		a, b := "tcp://first.example:1", "tcp://second.example:1"
-		if err := s.AddRelay("first", []string{a}, ""); err != nil {
+		if err := s.AddRelayForMachine("first", []string{a}, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if signed {
@@ -174,7 +174,7 @@ func TestRelayRotationGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.AddRelay("second", []string{b}, ""); err != nil {
+		if err := s.AddRelayForMachine("second", []string{b}, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.RemoveRelay("first", false); err == nil || !strings.Contains(err.Error(), "--force") || !strings.Contains(err.Error(), "notice") {
@@ -196,7 +196,7 @@ func TestRelayRotationGuard(t *testing.T) {
 func TestStaleRelayStatus(t *testing.T) {
 	s := open(t, Store{Dir: t.TempDir()})
 	a := "tcp://meet.example:1"
-	if err := s.AddRelay("meet", []string{a}, ""); err != nil {
+	if err := s.AddRelayForMachine("meet", []string{a}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-time.Hour).UTC()
@@ -216,7 +216,7 @@ func TestStaleRelayStatus(t *testing.T) {
 func TestRelayGuardUsesLatestNotice(t *testing.T) {
 	s, keys := newStore(t)
 	for _, name := range []string{"old", "known"} {
-		if err := s.AddRelay(name, []string{"tcp://" + name + ".example:1"}, ""); err != nil {
+		if err := s.AddRelayForMachine(name, []string{"tcp://" + name + ".example:1"}, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -229,7 +229,7 @@ func TestRelayGuardUsesLatestNotice(t *testing.T) {
 	if _, _, err := s.SignNotice(keys, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddRelay("next", []string{"tcp://next.example:1"}, ""); err != nil {
+	if err := s.AddRelayForMachine("next", []string{"tcp://next.example:1"}, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RemoveRelay("known", false); err == nil || !strings.Contains(err.Error(), "--force") {

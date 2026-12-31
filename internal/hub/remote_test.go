@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -200,15 +201,13 @@ func TestSilentRegistryDoesNotHang(t *testing.T) {
 	r := lying(t)
 	r.limit = 100 * time.Millisecond
 	// The process stays alive and says nothing more.
-	r.lines = bufio.NewScanner(neverReader{})
+	silent, end := io.Pipe()
+	t.Cleanup(func() { end.Close() })
+	r.lines = bufio.NewScanner(silent)
 	if err := r.Reject("x"); err == nil || !strings.Contains(err.Error(), "навреме") || !strings.Contains(err.Error(), "може да е записана") {
 		t.Fatal(err)
 	}
 }
-
-type neverReader struct{}
-
-func (neverReader) Read([]byte) (int, error) { select {} }
 
 // The registry shows one trust document for checking and another one after it.
 type changingTrust struct {

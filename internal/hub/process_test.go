@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 
 func open(t *testing.T, s Store) testHub {
 	t.Helper()
-	h := testHub{Admin{Registry: s}, beside{directory{s}}}
+	h := testHub{Admin{Registry: Remember(s, s.Dir+"-keys")}, beside{directory{s}}}
 	if os.Getenv(throughProcess) != "" {
 		cmd := exec.Command(os.Args[0])
 		cmd.Env = append(os.Environ(), registryDir+"="+s.Dir)
@@ -50,7 +50,7 @@ func open(t *testing.T, s Store) testHub {
 		if err := r.Open(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		h.Registry = r
+		h.Registry = Remember(r, s.Dir+"-keys")
 	}
 	return h
 }
