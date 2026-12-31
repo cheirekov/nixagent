@@ -15,7 +15,7 @@ import (
 )
 
 func relayCommand(dir string, args []string) error {
-	usage := errors.New("използвайте relay list [--json], add ИМЕ --peers АДРЕСИ [--note БЕЛЕЖКА] [--machine ИМЕ], remove ИМЕ [--force] или install --as nixos|nix|docker|systemd [--host АДРЕС] [--network ДРУГА-МРЕЖА]...")
+	usage := errors.New("използвайте relay list [--json], add ИМЕ --peers АДРЕСИ [--note БЕЛЕЖКА] [--machine ИМЕ], remove ИМЕ [--force] или install --as nixos|linux|docker|nix [--host АДРЕС] [--network ДРУГА-МРЕЖА]...")
 	if len(args) == 0 {
 		return usage
 	}
@@ -63,6 +63,10 @@ func relayCommand(dir string, args []string) error {
 		}
 		return printRelays(os.Stdout, list)
 	case "install":
+		if format == "" {
+			_, err := fmt.Print(relayChoice)
+			return err
+		}
 		n, err := s.Network()
 		if err != nil {
 			return err

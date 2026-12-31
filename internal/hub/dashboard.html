@@ -144,7 +144,7 @@ polyline { fill: none; stroke: currentColor; stroke-width: 1.5; vector-effect: n
 {{if .Host}}<dt>Агент</dt><dd><a href="/machine/{{.Host.ID}}">{{.Host.Ref}}</a></dd>{{end}}
 {{with .Traffic}}{{template "traffic" .}}{{else}}<dt>Трафик</dt><dd>Няма отчет от посочената машина.{{if not .MachineID}} Задайте <code>--machine</code> при relay add.{{end}}</dd>{{end}}
 </dl></section>
-{{else}}<p>Няма relay. Вижте <code>nixagentctl relay install --as docker</code>.</p>{{end}}</div>
+{{else}}<p>Няма relay. Вижте <code>nixagentctl relay install</code>.</p>{{end}}</div>
 {{end}}
 
 {{define "traffic"}}

@@ -11,7 +11,7 @@ import (
 )
 
 func TestRelayInstall(t *testing.T) {
-	for _, format := range []string{"nixos", "nix", "systemd", "docker"} {
+	for _, format := range []string{"nixos", "nix", "linux", "systemd", "docker"} {
 		t.Run(format, func(t *testing.T) {
 			text, err := relayInstall(format, []string{"nixagent-test", "acme-net"}, "meet.example.com", 1)
 			if err != nil {
@@ -22,7 +22,7 @@ func TestRelayInstall(t *testing.T) {
 					t.Fatalf("missing %s", part)
 				}
 			}
-			for _, part := range []string{"@LIST@", "@LINES@", "@FLAGS@", "@NIX@", "@HOST@", "--relay-network-whitelist *", "--rpc-portal-whitelist 127.0.0.1"} {
+			for _, part := range []string{"@LIST@", "@LINES@", "@FLAKE@", "@ID@", "@FLAGS@", "@NIX@", "@HOST@", "--relay-network-whitelist *", "--rpc-portal-whitelist 127.0.0.1"} {
 				if strings.Contains(text, part) {
 					t.Fatalf("unexpected %s", part)
 				}

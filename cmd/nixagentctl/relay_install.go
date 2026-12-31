@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/cheirekov/nixagent/internal/agent"
 )
 
 var relayNetwork = regexp.MustCompile("^[a-z0-9-]{1,40}$")
@@ -29,29 +31,70 @@ func relayInstall(format string, networks []string, host string, id int) (string
 		script = nixosRelay
 	case "nix":
 		script = unitRelay(nixPrepare, "/opt/nixagent-relay/bin/nixagent-relay --network @FLAGS@")
-	case "systemd":
-		script = unitRelay(downloadRelay, "/usr/local/lib/nixagent-relay/start")
+	case "linux", "systemd":
+		script = unitRelay(downloadRelay, "/usr/local/libexec/nixagent-relay/start")
 	case "docker":
 		script = dockerRelay()
 	default:
-		return "", errors.New("посочете --as nixos, nix, docker или systemd")
+		return "", errors.New("посочете --as nixos, linux, docker или nix")
 	}
-	return strings.NewReplacer("@LIST@", strings.Join(networks, " "), "@LINES@", strings.Join(networks, "\n"),
+	flake := "github:cheirekov/nixagent"
+	if agent.AgentVersion != "dev" {
+		flake += "/v" + agent.AgentVersion
+	}
+	return strings.NewReplacer("@FLAKE@", flake, "@LIST@", strings.Join(networks, " "), "@LINES@", strings.Join(networks, "\n"),
 		"@FLAGS@", strings.Join(networks, " --network "), "@NIX@", strings.Join(networks, `" "`), "@HOST@", host, "@ID@", strconv.Itoa(id)).Replace(script + relayAfter), nil
 }
 
+// relayChoice answers which installation fits a server.
+const relayChoice = `Изберете според сървъра. Ако не знаете какъв е, изпълнете на него: cat /etc/os-release
+
+  NixOS (ID=nixos)                             --as nixos
+  Ubuntu, Debian, Fedora, openSUSE и подобни   --as linux
+  Linux, на който предпочитате Docker          --as docker
+  Друг Linux с инсталиран Nix                  --as nix
+
+Пример за Ubuntu, Fedora или openSUSE:
+  nixagentctl relay install --as linux --host meet.example.com > relay.sh
+  scp relay.sh root@meet.example.com:
+  ssh root@meet.example.com bash relay.sh
+Ако влизате с обикновен потребител: ssh -t ПОТРЕБИТЕЛ@meet.example.com sudo bash relay.sh
+
+Командата install само печата. Нищо не се променя, докато не изпълните стъпките на сървъра.
+`
+
 const relayAfter = `
-# Отворете само 44556/TCP и 44557/TCP (WSS) в защитната стена и при доставчика.
-# При администратора използвайте свободно име и публичния адрес на сървъра.
+# Отворете 44556/TCP и 44557/TCP (WSS) в защитната стена и при доставчика.
+# После при администратора, със свободно име и публичния адрес на сървъра:
 # nixagentctl relay add relay@ID@ --peers tcp://@HOST@:44556,wss://@HOST@:44557
 # nixagentctl notice
 # nixagentctl relay list
 `
 
-const nixosRelay = `# В модул на сървъра, с inputs от specialArgs:
-{ inputs, ... }:
+const nixosRelay = `# Запишете този файл като nixagent-relay.nix до flake.nix на сървъра. Във flake.nix добавете:
+#
+#   inputs.nixagent.url = "@FLAKE@";
+#
+#   outputs = { nixpkgs, nixagent, ... }: {
+#     nixosConfigurations.ИМЕ = nixpkgs.lib.nixosSystem {
+#       modules = [
+#         ./configuration.nix
+#         nixagent.nixosModules.relay
+#         ./nixagent-relay.nix
+#       ];
+#     };
+#   };
+#
+# Ако конфигурацията е в git, първо изпълнете git add nixagent-relay.nix. После:
+#   sudo nixos-rebuild switch --flake .#ИМЕ
+#   systemctl status nixagent-relay
+#
+# Без flake.nix добавете ./nixagent-relay.nix в imports на configuration.nix и сложете в този файл:
+#   imports = [ (builtins.getFlake "@FLAKE@").nixosModules.relay ];
+# За това в nix.settings.experimental-features трябва да има "nix-command" и "flakes".
+#
+# Модулът сам отваря двата порта в защитната стена на NixOS.
 {
-  imports = [ inputs.nixagent.nixosModules.relay ];
   services.nixagent-relay = {
     enable = true;
     networks = [ "@NIX@" ];
@@ -180,6 +223,28 @@ mv "$tmp" "$unit"
 systemctl daemon-reload
 systemctl enable nixagent-relay
 systemctl restart nixagent-relay
+# A service that fails waits ten seconds before it restarts and is not active then.
+sleep 5
+if ! systemctl is-active --quiet nixagent-relay; then
+  echo "Услугата не тръгна. Последните редове от дневника:" >&2
+  journalctl -u nixagent-relay -n 15 --no-pager >&2
+  exit 1
+fi
+# The place used before 0.1.0-beta.2.
+rm -rf /usr/local/lib/nixagent-relay
+echo "Услугата nixagent-relay работи и ще тръгва при всяко включване."
+if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+  echo "Отворете портовете: ufw allow 44556:44557/tcp"
+elif systemctl is-active --quiet firewalld; then
+  echo "Отворете портовете: firewall-cmd --permanent --add-port=44556-44557/tcp && firewall-cmd --reload"
+fi
+cat <<'NEXT'
+Ако доставчикът има своя защитна стена, отворете 44556/TCP и 44557/TCP и там.
+После при администратора:
+  nixagentctl relay add relay@ID@ --peers tcp://@HOST@:44556,wss://@HOST@:44557
+  nixagentctl notice
+  nixagentctl relay list
+NEXT
 `
 }
 
@@ -188,7 +253,19 @@ test -r /opt/nixagent/flake.nix || { echo "Копирайте проекта в 
 /nix/var/nix/profiles/default/bin/nix --extra-experimental-features 'nix-command flakes' build path:/opt/nixagent#relay --out-link /opt/nixagent-relay
 `
 
-const downloadRelay = `# Нужни са curl, unzip и sha256sum.
+const downloadRelay = `missing=
+for tool in curl unzip sha256sum; do
+  command -v "$tool" >/dev/null || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+  echo "Липсва:$missing. Инсталирайте и пуснете скрипта отново:" >&2
+  packages=$(echo "$missing" | sed 's/sha256sum/coreutils/')
+  if command -v apt-get >/dev/null; then echo "  apt-get update && apt-get install$packages" >&2
+  elif command -v dnf >/dev/null; then echo "  dnf install$packages" >&2
+  elif command -v zypper >/dev/null; then echo "  zypper install$packages" >&2
+  fi
+  exit 1
+fi
 arch=$(uname -m)
 case "$arch" in
   x86_64) sha=5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f ;;
@@ -201,7 +278,9 @@ trap 'rm -rf "$dir"' EXIT
 curl -fLSs "https://github.com/EasyTier/EasyTier/releases/download/v2.7.2/$release.zip" -o "$dir/core.zip"
 printf '%s  %s\n' "$sha" "$dir/core.zip" | sha256sum -c -
 unzip -q "$dir/core.zip" "easytier-linux-$arch/easytier-core" -d "$dir"
-target=/usr/local/lib/nixagent-relay
+# SELinux on Fedora lets programs in libexec unpack themselves, as this one does. In lib they crash.
+target=/usr/local/libexec/nixagent-relay
+command -v restorecon >/dev/null || restorecon() { :; }
 install -d -m 755 "$target"
 install -m 755 "$dir/easytier-linux-$arch/easytier-core" "$target/core.new"
 mv "$target/core.new" "$target/easytier-core"
@@ -216,7 +295,7 @@ fi
 cat > "$dir/start" <<'SCRIPT'
 #!/bin/sh
 set -eu
-PATH=/usr/local/lib/nixagent-relay:/usr/bin:/bin
+PATH=/usr/local/libexec/nixagent-relay:/usr/bin:/bin
 cd /var/lib/nixagent-relay
 umask 077
 if [ ! -s secret ]; then
@@ -237,5 +316,6 @@ test -n "$networks" || { echo "Няма мрежи в $list." >&2; exit 1; }
 ` + coreRelay + `
 SCRIPT
 install -m 755 "$dir/start" "$target/start"
+restorecon -R "$target"
 rm -rf "$dir"
 `

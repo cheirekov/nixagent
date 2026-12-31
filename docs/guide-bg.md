@@ -257,17 +257,43 @@ nixagentctl trust --addr 127.0.0.1:17443,hub.example.com:7443
 Съдържанието е шифровано между машините. Сървърът получава само името на мрежата.
 Ако управлението е достъпно директно на 7443/TCP, може да минете без него.
 
-1. При администратора създайте мрежата веднъж. В примера заменете `meet.example.com`
-   с публичното име на сървъра. При готова мрежа пропуснете първата команда.
+1. При администратора създайте мрежата веднъж. Ако вече имате мрежа, пропуснете тази стъпка.
+   Навсякъде заменете `meet.example.com` с публичното име на сървъра.
 
    ```sh
    nixagentctl network --peers tcp://meet.example.com:44556,wss://meet.example.com:44557
-   nixagentctl relay install --as nixos --host meet.example.com
    ```
 
-2. Изпълнете отпечатаните стъпки на сървъра. Вариантите docker и systemd са изпробвани в Ubuntu 22.04. Изберете `nixos`, `nix`, `docker` или
-   `systemd`. Командата само печата. Отворете 44556/TCP и 44557/TCP (WSS).
-3. При администратора дайте име на сървъра и подпишете адресите.
+2. Изберете вариант според сървъра. Ако не знаете каква е системата, изпълнете на него `cat /etc/os-release`.
+
+   | Сървър | Вариант |
+   | --- | --- |
+   | NixOS | `--as nixos` |
+   | Ubuntu, Debian, Fedora, openSUSE и подобни | `--as linux` |
+   | Linux, на който предпочитате Docker | `--as docker` |
+   | Друг Linux с инсталиран Nix | `--as nix` |
+
+3. Инсталирайте на сървъра.
+
+   **Linux.** Изпробвано с Ubuntu 22.04, Fedora 45 и openSUSE Leap 16.1. Скриптът казва какво липсва, проверява дали услугата е тръгнала и показва командата за защитната стена.
+
+   ```sh
+   nixagentctl relay install --as linux --host meet.example.com > relay.sh
+   scp relay.sh root@meet.example.com:
+   ssh root@meet.example.com bash relay.sh
+   ```
+
+   Ако влизате с обикновен потребител, последната команда е `ssh -t ПОТРЕБИТЕЛ@meet.example.com sudo bash relay.sh`.
+
+   **NixOS.** Запишете изхода като файл до `flake.nix` на сървъра. Първите редове в него показват какво се добавя
+   във `flake.nix` и какво се прави без flake. Защитната стена на NixOS се отваря сама.
+
+   ```sh
+   nixagentctl relay install --as nixos --host meet.example.com > nixagent-relay.nix
+   ```
+
+   Ако доставчикът има своя защитна стена, отворете 44556/TCP и 44557/TCP (WSS) и в нея.
+4. При администратора дайте име на сървъра и подпишете адресите.
 
    ```sh
    nixagentctl relay add relay1 --peers tcp://meet.example.com:44556,wss://meet.example.com:44557
@@ -275,14 +301,19 @@ nixagentctl trust --addr 127.0.0.1:17443,hub.example.com:7443
    nixagentctl relay list
    ```
 
+   След минута и двата адреса показват време в милисекунди и „да“ в колоната EasyTier.
+
+**Връщане.** При администратора изпълнете `nixagentctl relay remove relay1` и `nixagentctl notice`. После на Linux сървъра
+изпълнете `systemctl disable --now nixagent-relay`. На NixOS махнете файла и реда от `flake.nix`.
+
 **Още мрежи на същия сървър.** Сървърът пренася само мрежите от своя списък. Имената се виждат от всеки, който
 следи връзката, затова не са тайна. Чужда мрежа ползва вашия трафик, но не вижда машините ви.
 
 ```sh
-nixagentctl relay install --as systemd --host meet.example.com --network acme-net
+nixagentctl relay install --as linux --host meet.example.com --network acme-net
 ```
 
-При вариант `systemd` списъкът е в `/etc/nixagent-relay/networks`, по едно име на ред. След промяна изпълнете
+При вариант `linux` списъкът е в `/etc/nixagent-relay/networks`, по едно име на ред. След промяна изпълнете
 `systemctl restart nixagent-relay`. При NixOS добавете името в `services.nixagent-relay.networks`. Рестартът прекъсва
 всички мрежи за няколко секунди.
 

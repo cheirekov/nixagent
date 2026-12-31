@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.2 — 2026-12-31
 
 Update the hub before the machines.
 
@@ -10,6 +10,11 @@ Update the hub before the machines.
   when the machine sets `services.nixagent.connections = true`.
 - `nixagentctl relay install --network NAME` admits further networks. The systemd installation keeps
   the list in `/etc/nixagent-relay/networks`.
+- `nixagentctl relay install` explains which variant fits a server. `--as linux` is the new name of `--as systemd`, which
+  still works. The script names missing tools, checks that the service runs and shows the firewall command.
+  The NixOS variant prints a complete module file with the flake steps.
+- The relay installer works on Fedora with SELinux. The program moved to `/usr/local/libexec/nixagent-relay`. Running
+  the new script on an existing relay moves it and keeps its networks.
 
 ## 0.1.0-beta.1 — 2026-12-30
 

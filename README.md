@@ -73,7 +73,8 @@ move `recovery.key` to offline storage.
 | Joining with approval | tested in virtual machines |
 | Download, apply and rollback on NixOS | tested in virtual machines with GRUB and systemd-boot |
 | Home Manager | reports and downloads only |
-| Relay installers for Docker and systemd | experimental |
+| Relay installer for other Linux systems | used on Ubuntu 22.04, tested in virtual machines with Fedora 45 and openSUSE Leap 16.1 |
+| Relay with Docker | tested in a virtual machine with Ubuntu 22.04 |
 | A kernel that does not boot | not detected, choose the previous generation in the boot menu |
 
 ## Documentation
