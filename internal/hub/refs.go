@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/cheirekov/nixagent/internal/files"
@@ -95,7 +94,7 @@ func (s Store) Move(keys, from, to string) (Machine, error) {
 	if err != nil {
 		return Machine{}, err
 	}
-	unlock, err := files.Lock(filepath.Join(keys, "lock"))
+	unlock, err := lockKeys(keys)
 	if err != nil {
 		return Machine{}, err
 	}

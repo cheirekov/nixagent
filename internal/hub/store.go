@@ -199,50 +199,11 @@ func checkKeys(t proto.Trust, keys string) error {
 	return nil
 }
 
-// UpdateTrust signs new addresses and the current public keys with the recovery key.
-// A different hub key needs newHub, because that key comes from the registry.
-func (s Store) UpdateTrust(addrs []string, keys string, recovery ed25519.PrivateKey, newHub bool) (StoredTrust, error) {
-	unlock, err := s.Lock()
-	if err != nil {
-		return StoredTrust{}, err
-	}
-	defer unlock()
-	t, err := s.SignedTrust(keys)
-	if err != nil {
-		return StoredTrust{}, err
-	}
-	if !bytes.Equal(files.Public(recovery), t.Recovery) {
-		return StoredTrust{}, errors.New("това не е ключът за възстановяване на това управление")
-	}
-	for n, dst := range map[string]*[]byte{"hub": &t.Hub, "release": &t.Release, "operator": &t.Operator} {
-		dir := keys
-		if n == "hub" {
-			dir = s.Dir
-		}
-		k, err := files.ReadKey(filepath.Join(dir, n+".key"))
-		if err != nil {
-			return StoredTrust{}, err
-		}
-		if n == "hub" && !newHub && !bytes.Equal(files.Public(k), *dst) {
-			return StoredTrust{}, errors.New("ключът на управлението е различен, при умишлена смяна добавете --new-hub-key")
-		}
-		*dst = files.Public(k)
-	}
-	if len(addrs) > 0 {
-		t.Addrs = addrs
-	}
-	t.Seq++
-	if err := s.saveTrust(t, keys, recovery); err != nil {
-		return StoredTrust{}, err
-	}
-	return s.Trust()
-}
-
 func linksFile(keys string) string { return filepath.Join(keys, "links.json") }
 
 // SaveLink remembers how the administrator builds a machine.
 func (s Store) SaveLink(keys, name string, l Link) error {
-	unlock, err := files.Lock(filepath.Join(keys, "lock"))
+	unlock, err := lockKeys(keys)
 	if err != nil {
 		return err
 	}
@@ -312,44 +273,6 @@ func (s Store) Update(name string, change func(*Machine) error) (Machine, error)
 func hashSecret(secret string) string {
 	h := sha256.Sum256([]byte(secret))
 	return hex.EncodeToString(h[:])
-}
-
-// Invite creates the machine on first use. For a known name it keeps the ID, so
-// a reinstalled machine returns to its own history.
-func (s Store) Invite(ref, project, keys string, valid time.Duration) (string, Machine, error) {
-	unlock, err := s.Lock()
-	if err != nil {
-		return "", Machine{}, err
-	}
-	defer unlock()
-	token, m, err := s.prepareInvite(ref, project, keys, time.Now().Add(valid), nil)
-	if err != nil {
-		return "", m, err
-	}
-	return token, m, s.Save(m)
-}
-
-// prepareInvite works under the lock. The invitation counts only after the
-// caller has saved the machine. With a key, only that key can use it.
-func (s Store) prepareInvite(ref, project, keys string, expires time.Time, key []byte) (string, Machine, error) {
-	t, err := s.SignedTrust(keys)
-	if err != nil {
-		return "", Machine{}, err
-	}
-	if err := checkKeys(t, keys); err != nil {
-		return "", Machine{}, err
-	}
-	m, err := s.claim(ref, project)
-	if err != nil {
-		return "", m, err
-	}
-	secret := proto.NewSecret()
-	m.InviteHash, m.InviteExpires, m.InviteKey = hashSecret(secret), expires.UTC(), key
-	token, err := proto.Invite{
-		V: proto.Version, Machine: m.ID, Name: m.Name, Project: m.Project, Secret: secret, Trust: t,
-		MinOrder: m.NextOrder - 1, MinRelease: m.NextRelease - 1,
-	}.Encode()
-	return token, m, err
 }
 
 // create prepares the whole record aside, so the registry never holds half a machine.
@@ -431,48 +354,6 @@ func (s Store) Enroll(req proto.EnrollRequest, key []byte) error {
 
 func seqFile(seq uint64) string { return fmt.Sprintf("%012d.json", seq) }
 
-// publish writes a numbered document. The number is used up durably first, so
-// an interruption leaves a gap and never two documents with one number.
-func (s Store) publish(name, kind string, next func(*Machine) (uint64, error), build func(Machine, uint64) (any, error)) (uint64, error) {
-	unlock, err := s.Lock()
-	if err != nil {
-		return 0, err
-	}
-	defer unlock()
-	m, err := s.Find(name)
-	if err != nil {
-		return 0, err
-	}
-	seq, err := next(&m)
-	if err != nil {
-		return 0, err
-	}
-	doc, err := build(m, seq)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.Save(m); err != nil {
-		return 0, err
-	}
-	file := s.machine(m.ID, kind, seqFile(seq))
-	if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
-		return 0, fmt.Errorf("номер %d вече съществува, директорията вероятно е старо копие", seq)
-	}
-	return seq, files.WriteJSON(file, doc)
-}
-
-// AddRelease authorizes a path for a machine with the release key.
-func (s Store) AddRelease(name string, r proto.Release, key ed25519.PrivateKey) (proto.Release, error) {
-	_, err := s.publish(name, "releases",
-		func(m *Machine) (uint64, error) { m.NextRelease++; return m.NextRelease - 1, nil },
-		func(m Machine, seq uint64) (any, error) {
-			r.V, r.Machine, r.Project, r.Seq, r.Created = proto.Version, m.ID, m.Project, seq, time.Now().UTC()
-			env, err := proto.Sign(proto.DomainRelease, key, r)
-			return StoredRelease{r, env}, err
-		})
-	return r, err
-}
-
 // SignedRelease reads a release from its signed form and ignores the readable copy.
 func (s Store) SignedRelease(id string, seq uint64, pub []byte) (proto.Release, error) {
 	var stored StoredRelease
@@ -504,31 +385,6 @@ func (s Store) Releases(id string) ([]proto.Release, error) {
 		out = append(out, r.Release)
 	}
 	return out, nil
-}
-
-// AddOrder queues an action. Release 0 means that the action needs none.
-func (s Store) AddOrder(name, action string, release uint64, base string, valid time.Duration, key ed25519.PrivateKey) (uint64, error) {
-	return s.publish(name, "orders",
-		func(m *Machine) (uint64, error) {
-			if len(m.Key) == 0 {
-				return 0, fmt.Errorf("%s още не е регистрирана", m.Ref())
-			}
-			m.NextOrder++
-			return m.NextOrder - 1, nil
-		},
-		func(m Machine, seq uint64) (any, error) {
-			now := time.Now().UTC()
-			o := proto.Order{V: proto.Version, Machine: m.ID, Project: m.Project, Seq: seq, Created: now, Expires: now.Add(valid), Action: action, Release: release, Base: base}
-			env, err := proto.Sign(proto.DomainOrder, key, o)
-			t := proto.Task{Seq: seq, Order: env}
-			if err == nil && release > 0 {
-				var r StoredRelease
-				err = files.ReadJSON(s.machine(m.ID, "releases", seqFile(release)), &r)
-				t.Release = &r.Envelope
-			}
-			s.prune(m.ID, seq)
-			return t, err
-		})
 }
 
 const keepOrders = 100

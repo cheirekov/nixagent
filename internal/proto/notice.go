@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,11 @@ func (n Notice) Validate() error {
 		}
 	}
 	return nil
+}
+
+// For tells whether the notice already describes this network.
+func (n Notice) For(network string, peers []string) bool {
+	return n.Network == network && slices.Equal(n.Peers, peers)
 }
 
 func OpenNotice(operator []byte, env Envelope) (Notice, error) {

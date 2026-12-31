@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -265,6 +266,11 @@ func TestTaskChecks(t *testing.T) {
 	cross := task("pc1", rel("pc1", proto.KindNixOS, time.Hour), time.Hour, operator)
 	cross.Release = &proto.Envelope{Payload: cross.Order.Payload, Sig: cross.Order.Sig}
 	lone := task("pc1", 0, time.Hour, operator)
+	// The registry refuses such an order itself, so this one is signed again here.
+	forged := task("pc1", rel("pc1", proto.KindNixOS, time.Hour), time.Hour, operator)
+	var order proto.Order
+	json.Unmarshal(forged.Order.Payload, &order)
+	forged.Order, _ = proto.Sign(proto.DomainOrder, release, order)
 	for name, c := range map[string]struct {
 		task proto.Task
 		now  time.Time
@@ -277,7 +283,7 @@ func TestTaskChecks(t *testing.T) {
 		"поръчка за издание": {cross, now, "невалиден подпис"},
 		"без издание":        {lone, now, "липсва разрешение"},
 		"чужда машина":       {task("pc2", rel("pc2", proto.KindNixOS, time.Hour), time.Hour, operator), now, "друга машина"},
-		"чужд ключ":          {task("pc1", rel("pc1", proto.KindNixOS, time.Hour), time.Hour, release), now, "невалиден подпис"},
+		"чужд ключ":          {forged, now, "невалиден подпис"},
 		"изтекла поръчка":    {task("pc1", rel("pc1", proto.KindNixOS, time.Hour), time.Minute, operator), now.Add(2 * time.Minute), "изтекъл срок"},
 		"изтекло издание":    {task("pc1", rel("pc1", proto.KindNixOS, time.Minute), time.Hour, operator), now.Add(2 * time.Minute), "изтекло"},
 		"друг вид":           {task("pc1", rel("pc1", proto.KindHome, time.Hour), time.Hour, operator), now, "изданието е за"},

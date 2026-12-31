@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -141,64 +142,20 @@ func (s Store) pruneJoins(codes map[string]JoinCode, now time.Time) error {
 	return nil
 }
 
-// NewJoinCode creates a code for up to max machines of one client.
-func (s Store) NewJoinCode(tenant, project, keys string, max int, valid time.Duration) (string, JoinCode, error) {
-	c := JoinCode{ID: proto.NewID()[:8], Tenant: tenant, Project: project, Max: max}
-	if tenant != "" && !nameRe.MatchString(tenant) {
-		return "", c, errors.New("клиентът се пише с малки латински букви, цифри и тире")
+var joinID = regexp.MustCompile("^[0-9a-f]{8}$")
+
+// validate also guards the ID, which becomes part of a file name.
+func (c JoinCode) validate() error {
+	if !joinID.MatchString(c.ID) {
+		return errors.New("невалиден номер на код за присъединяване")
 	}
-	if max < 1 || max > 200 || valid < time.Minute || valid > 30*24*time.Hour {
-		return "", c, errors.New("кодът е за 1 до 200 машини и важи най-много 30 дни")
+	if c.Tenant != "" && !nameRe.MatchString(c.Tenant) {
+		return errors.New("клиентът се пише с малки латински букви, цифри и тире")
 	}
-	unlock, err := s.Lock()
-	if err != nil {
-		return "", c, err
+	if valid := c.Expires.Sub(c.Created); c.Max < 1 || c.Max > 200 || valid < time.Minute || valid > 30*24*time.Hour || time.Until(c.Expires) > 31*24*time.Hour {
+		return errors.New("кодът е за 1 до 200 машини и важи най-много 30 дни")
 	}
-	defer unlock()
-	t, err := s.SignedTrust(keys)
-	if err != nil {
-		return "", c, err
-	}
-	if err := checkKeys(t, keys); err != nil {
-		return "", c, err
-	}
-	n, err := s.Network()
-	if err != nil {
-		return "", c, err
-	}
-	codes, err := s.joinCodes()
-	if err != nil {
-		return "", c, err
-	}
-	now := time.Now().UTC()
-	if err := s.pruneJoins(codes, now); err != nil {
-		return "", c, err
-	}
-	secret := proto.NewSecret()
-	c.Hash, c.Created, c.Expires = hashSecret(secret), now, now.Add(valid)
-	doc := proto.JoinCode{V: proto.Version, Code: c.ID, Secret: secret, Trust: t}
-	if n != nil {
-		doc.Network = &proto.JoinNetwork{Name: n.Name}
-		creds, err := s.credentials()
-		if err != nil {
-			return "", c, err
-		}
-		var entry credential
-		if doc.Network.Credential, entry, err = newCredential(c.Expires); err != nil {
-			return "", c, err
-		}
-		entry.Reusable = true
-		creds[joinCredential+c.ID] = entry
-		if err := files.WriteJSON(s.credentialFile(), creds); err != nil {
-			return "", c, err
-		}
-	}
-	codes[c.ID] = c
-	if err := files.WriteJSON(s.path("join-codes.json"), codes); err != nil {
-		return "", c, err
-	}
-	token, err := doc.Encode()
-	return token, c, err
+	return nil
 }
 
 func bounded(s string, limit int) string {
@@ -314,7 +271,7 @@ func (s Store) Waiting() ([]Joining, error) {
 
 // joining finds the newest request with this check value.
 func (s Store) joining(check string) (Joining, error) {
-	raw := strings.ReplaceAll(strings.ToLower(check), "-", "")
+	raw := plainCheck(check)
 	if b, err := hex.DecodeString(raw); err != nil || len(b) != 6 {
 		return Joining{}, errors.New("посочете целия код за сверка, например 3f9a-12bc-77de")
 	}
@@ -323,7 +280,7 @@ func (s Store) joining(check string) (Joining, error) {
 		return Joining{}, err
 	}
 	for i := len(all) - 1; i >= 0; i-- {
-		if strings.ReplaceAll(all[i].Check, "-", "") == raw {
+		if plainCheck(all[i].Check) == raw {
 			return all[i], nil
 		}
 	}
@@ -355,22 +312,17 @@ func (s Store) undecided(check string) (Joining, time.Time, error) {
 	return j, c.Expires, nil
 }
 
-// Approve gives a waiting machine an ordinary invitation that only its key can
-// use. An empty ref means the name it reported, within the client of the code.
-func (s Store) Approve(check, ref, keys string, reinstall bool) (Machine, error) {
-	unlock, err := s.Lock()
-	if err != nil {
-		return Machine{}, err
-	}
-	defer unlock()
+// approval decides under the lock whether a request may be approved and for which
+// machine. It runs once before the signature and once more with it.
+func (s Store) approval(check, ref string, reinstall bool) (Approval, error) {
 	j, expires, err := s.undecided(check)
 	if err != nil {
-		return Machine{}, err
+		return Approval{}, err
 	}
 	if ref == "" {
 		// The machine may name itself. It may not choose a client.
 		if ref = strings.ToLower(j.Hostname); !nameRe.MatchString(ref) {
-			return Machine{}, errors.New("машината няма подходящо име, посочете --name")
+			return Approval{}, errors.New("машината няма подходящо име, посочете --name")
 		}
 	}
 	if !strings.Contains(ref, "/") {
@@ -379,47 +331,15 @@ func (s Store) Approve(check, ref, keys string, reinstall bool) (Machine, error)
 	switch m, err := s.Find(ref); {
 	case errors.Is(err, errNoMachine):
 	case err != nil:
-		return m, err
+		return Approval{Machine: m}, err
 	case len(m.Key) > 0 && !reinstall:
-		return m, fmt.Errorf("вече има %s (%s), посочете друго име с --name или --reinstall, ако е същата машина", m.Ref(), m.Short())
+		return Approval{Machine: m}, fmt.Errorf("вече има %s (%s), посочете друго име с --name или --reinstall, ако е същата машина", m.Ref(), m.Short())
 	case m.InviteHash != "" && time.Now().Before(m.InviteExpires) && !bytes.Equal(m.InviteKey, j.Key) && !reinstall:
-		return m, fmt.Errorf("%s (%s) вече има покана за друга машина, посочете друго име с --name", m.Ref(), m.Short())
+		return Approval{Machine: m}, fmt.Errorf("%s (%s) вече има покана за друга машина, посочете друго име с --name", m.Ref(), m.Short())
 	}
-	n, err := s.Network()
-	if err != nil {
-		return Machine{}, err
-	}
+	m, err := s.claim(ref, j.Project)
 	// The answer is kept a day longer than the code, see pruneJoins.
-	token, m, err := s.prepareInvite(ref, j.Project, keys, expires.Add(24*time.Hour), j.Key)
-	if err != nil {
-		return m, err
-	}
-	j.Invite, j.InviteHash, j.Machine, j.State = token, m.InviteHash, m.ID, proto.JoinApproved
-	if n != nil {
-		if j.Address, err = networkAddress(m.Number); err != nil {
-			return m, err
-		}
-	}
-	creds, err := s.credentials()
-	if err != nil {
-		return m, err
-	}
-	if n != nil {
-		if j.Credential, creds[m.ID], err = newCredential(time.Now().AddDate(10, 0, 0)); err != nil {
-			return m, err
-		}
-	}
-	// The invitation counts from the last write. Before it the request is not
-	// live, so after an interruption the machine waits for approval again.
-	if err := s.saveJoining(j); err != nil {
-		return m, err
-	}
-	if n != nil {
-		if err := files.WriteJSON(s.credentialFile(), creds); err != nil {
-			return m, err
-		}
-	}
-	return m, s.Save(m)
+	return Approval{Joining: j, Machine: m, Expires: expires.Add(24 * time.Hour)}, err
 }
 
 func (s Store) Reject(check string) error {
