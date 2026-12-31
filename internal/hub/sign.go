@@ -53,9 +53,19 @@ func (s Admin) UpdateTrust(addrs []string, keys string, recovery ed25519.Private
 	if len(addrs) > 0 {
 		t.Addrs = addrs
 	}
-	t.Seq++
+	// A document that was sent and lost has used up its number too. trust.seq
+	// holds only what the registry has confirmed.
+	signed := filepath.Join(keys, "trust.signed")
+	var last uint64
+	if err := files.ReadJSON(signed, &last); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return StoredTrust{}, err
+	}
+	t.Seq = max(t.Seq, last) + 1
 	env, err := proto.Sign(proto.DomainTrust, recovery, t)
 	if err != nil {
+		return StoredTrust{}, err
+	}
+	if err := files.WriteJSON(signed, t.Seq); err != nil {
 		return StoredTrust{}, err
 	}
 	if err := s.PutTrust(env); err != nil {
@@ -114,13 +124,17 @@ func (s Admin) SignNotice(keys string, sources []string) (c proto.Carrier, n pro
 	}
 	defer unlock()
 	err = retry(func() error {
-		c, n, err = s.signNotice(keys, sources)
+		c, n, err = s.signNotice(keys, &sources)
 		return err
 	})
 	return c, n, err
 }
 
-func (s Admin) signNotice(keys string, sources []string) (proto.Carrier, proto.Notice, error) {
+// errOldNotice protects the independent channels. Without the last notice they
+// would be lost in silence.
+var errOldNotice = errors.New("регистърът не показва последното подписано известие, затова източниците му са неизвестни. Изпълнете notice и ги посочете с --sources")
+
+func (s Admin) signNotice(keys string, chosen *[]string) (proto.Carrier, proto.Notice, error) {
 	var c proto.Carrier
 	var n proto.Notice
 	net, err := s.Meeting()
@@ -152,9 +166,14 @@ func (s Admin) signNotice(keys string, sources []string) (proto.Carrier, proto.N
 		return c, n, err
 	}
 	n, _ = lastNotice(old, t)
-	if n.Seq > 0 && sources == nil {
-		sources = n.Sources
+	if *chosen == nil {
+		if n.Seq < seq {
+			return c, n, errOldNotice
+		}
+		// A repeated attempt keeps them.
+		*chosen = append([]string{}, n.Sources...)
 	}
+	sources := *chosen
 	if n.Seq == 0 || n.Seq < seq || !n.For(net.Name, net.Peers) || !slices.Equal(n.Sources, sources) {
 		n = proto.Notice{V: proto.Version, Seq: max(seq, n.Seq) + 1, Created: time.Now().UTC(), Network: net.Name, Peers: net.Peers, Sources: sources}
 	}
@@ -427,15 +446,28 @@ func (s Admin) Move(keys, from, to string) (Machine, error) {
 
 // noticeSources are the independent channels from the last signed notice.
 func (s Admin) noticeSources(keys string) ([]string, error) {
-	c, err := s.Carrier()
-	if err != nil || c == nil || c.Notice == nil {
+	var seq uint64
+	if err := files.ReadJSON(filepath.Join(keys, "notice.seq"), &seq); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
+	}
+	c, err := s.Carrier()
+	if err != nil {
+		return nil, err
+	}
+	if c == nil || c.Notice == nil {
+		if seq > 0 {
+			return nil, errOldNotice
+		}
+		return nil, nil
 	}
 	t, err := s.SignedTrust(keys)
 	if err != nil {
 		return nil, err
 	}
 	n, err := proto.OpenNotice(t.Operator, *c.Notice)
+	if err == nil && n.Seq < seq {
+		err = errOldNotice
+	}
 	return n.Sources, err
 }
 

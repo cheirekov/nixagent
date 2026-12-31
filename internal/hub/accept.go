@@ -23,7 +23,7 @@ var errTaken = errors.New("регистърът беше променен от �
 // retry repeats a read, sign and put cycle that lost to another command.
 func retry(cycle func() error) error {
 	err := errTaken
-	for i := 0; i < 10 && errors.Is(err, errTaken); i++ {
+	for i := 0; i < 30 && errors.Is(err, errTaken); i++ {
 		err = cycle()
 	}
 	return err
@@ -38,7 +38,8 @@ func (s Store) HubKey() ([]byte, error) {
 	return files.Public(k), nil
 }
 
-// PutTrust accepts the next trust document, signed with the recovery key.
+// PutTrust accepts a newer trust document, signed with the recovery key. A
+// number may be missing when its document did not arrive.
 func (s Store) PutTrust(env proto.Envelope) error {
 	unlock, err := s.Lock()
 	if err != nil {
@@ -56,8 +57,11 @@ func (s Store) PutTrust(env proto.Envelope) error {
 	if err := t.Validate(); err != nil {
 		return err
 	}
-	if t.Seq != current.Trust.Seq+1 {
+	if t.Seq <= current.Trust.Seq {
 		return errTaken
+	}
+	if t.Seq > lastNumber {
+		return fmt.Errorf("номер %d е невъзможен", t.Seq)
 	}
 	key, err := s.HubKey()
 	if err != nil {

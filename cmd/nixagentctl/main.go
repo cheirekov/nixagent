@@ -16,6 +16,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/cheirekov/nixagent/internal/agent"
 	"github.com/cheirekov/nixagent/internal/files"
@@ -453,15 +455,28 @@ func (a app) key(name string) (ed25519.PrivateKey, error) {
 
 // pick returns the requested release, or the newest one.
 func (a app) pick(m hub.Machine, seq uint64) (proto.Release, error) {
+	key, err := a.key("release")
+	if err != nil {
+		return proto.Release{}, err
+	}
 	all, err := a.store.Releases(m.ID)
 	if err != nil {
 		return proto.Release{}, err
 	}
 	for i := len(all) - 1; i >= 0; i-- {
 		r := all[i]
-		if seq == 0 || r.Seq == seq {
-			return r, nil
+		if seq != 0 && r.Seq != seq {
+			continue
 		}
+		// The registry may hide the newest release or change the readable copy.
+		if last := m.NextRelease - 1; seq == 0 && r.Seq != last {
+			return r, fmt.Errorf("последното подписано издание е %d, а регистърът показва до %d. Ако искате него, добавете --release %d", last, r.Seq, r.Seq)
+		}
+		r, err := a.store.SignedRelease(m.ID, r.Seq, files.Public(key))
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "Издание %d: %s\n", r.Seq, hub.Short(r.Path))
+		}
+		return r, err
 	}
 	return proto.Release{}, errors.New("няма подходящо издание")
 }
@@ -695,7 +710,26 @@ func (a app) config(name string, wait time.Duration) error {
 	if err := json.Unmarshal(r.Data, &e); err != nil {
 		return err
 	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(e)
+	data, err := json.MarshalIndent(e, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(escapeJSON(data))
+	return nil
+}
+
+// escapeJSON writes the characters that a terminal could obey as \u escapes. JSON
+// itself escapes only the oldest of them. The content of the files stays the same.
+func escapeJSON(data []byte) string {
+	var out strings.Builder
+	for _, r := range string(data) {
+		if r == '\n' || unicode.IsPrint(r) {
+			out.WriteRune(r)
+			continue
+		}
+		for _, half := range utf16.Encode([]rune{r}) {
+			fmt.Fprintf(&out, "\\u%04x", half)
+		}
+	}
+	return out.String()
 }

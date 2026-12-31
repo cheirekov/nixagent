@@ -78,6 +78,9 @@ in
 
     laptop.succeed(ctl + "network --peers tcp://relay:44556")
     admin.succeed("sed -i 's/\"nixagent-[0-9a-f]*\"/\"nixagent-test\"/' /var/lib/hub/network.json")
+    # The laptop did not make this change, so nothing is signed before a person accepts it.
+    laptop.fail(ctl + "join-code --tenant acme")
+    laptop.succeed(ctl + "known --accept")
     codes = {t: laptop.succeed(ctl + f"join-code --tenant {t}").strip() for t in ["acme", "globex"]}
     admin.succeed(unit + "--unit=hub ${lib.getExe packages.hub} serve")
     admin.succeed(unit + "--unit=hub-network ${lib.getExe packages.hub} network-serve")
@@ -101,7 +104,9 @@ in
         assert j["hostname"] == "office"
         # The same code is on the screen of the right machine.
         offices[j["tenant"]].succeed(f"journalctl -u nixagent-join -o cat | grep {j['check']}")
-        laptop.succeed(ctl + f"approve {j['check']}")
+        # Only the registry says which client the code was for, so a person confirms it.
+        laptop.fail(ctl + f"approve {j['check']}")
+        laptop.succeed(ctl + f"approve {j['check']} --name {j['tenant']}/office")
 
     for tenant in offices:
         laptop.wait_until_succeeds(ctl + f"list | grep -E '^{tenant}/office .* да '", timeout=240)

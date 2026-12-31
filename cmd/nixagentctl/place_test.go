@@ -146,7 +146,8 @@ func TestCommandsWithARemoteRegistry(t *testing.T) {
 	if out := h.ok("pending"); !strings.Contains(out, one) || !strings.Contains(out, two) {
 		t.Error(out)
 	}
-	h.ok("approve", one)
+	h.refused("--name acme/pc1", "approve", one)
+	h.ok("approve", one, "--name", "acme/pc1")
 	h.ok("reject", two)
 	h.ok("invite", "home")
 	h.ok("revoke", "acme/desk")

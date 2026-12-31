@@ -123,7 +123,7 @@ func TestJoinCodeLimits(t *testing.T) {
 	if _, err := s.Approve(j.Check, "", keys, false); err == nil {
 		t.Fatal("одобрено е невалидно име от машината")
 	}
-	m, err := s.Approve(j.Check, "office", keys, false)
+	m, err := s.Approve(j.Check, "acme/office", keys, false)
 	if err != nil || m.Ref() != "acme/office" {
 		t.Fatalf("%+v %v", m, err)
 	}
@@ -169,14 +169,14 @@ func TestApprovalIsForOneKeyAndOneName(t *testing.T) {
 	if _, err := s.Approve(evil.Check, "", keys, false); err == nil {
 		t.Fatal("машината си избра чужд клиент")
 	}
-	m, err := s.Approve(a.Check, "", keys, false)
+	m, err := s.Approve(a.Check, "acme/office", keys, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Approve(b.Check, "", keys, false); err == nil {
+	if _, err := s.Approve(b.Check, "acme/office", keys, false); err == nil {
 		t.Fatal("второто одобрение измества първата машина")
 	}
-	if _, err := s.Approve(b.Check, "office2", keys, false); err != nil {
+	if _, err := s.Approve(b.Check, "acme/office2", keys, false); err != nil {
 		t.Fatal(err)
 	}
 	a = ask('a', "")
@@ -206,7 +206,7 @@ func TestApprovalIsForOneKeyAndOneName(t *testing.T) {
 	if err := files.WriteJSON(s.path("join-codes.json"), codes); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Approve(evil.Check, "late", keys, false); err == nil {
+	if _, err := s.Approve(evil.Check, "acme/late", keys, false); err == nil {
 		t.Fatal("одобрена е машина с изтекъл код")
 	}
 }
@@ -290,7 +290,7 @@ func TestAnotherCodeForTheSameMachine(t *testing.T) {
 	if w, _ := s.Waiting(); len(w) != 1 {
 		t.Fatalf("една машина чака %d пъти", len(w))
 	}
-	m, err := s.Approve(a.Check, "", keys, false)
+	m, err := s.Approve(a.Check, "acme/pca", keys, false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -155,6 +155,15 @@ func ask[T any](r *Remote, q request, checks ...func(T) error) (T, error) {
 		if string(data) == "null" && reflect.TypeOf(&out).Elem().Kind() != reflect.Pointer && reflect.TypeOf(&out).Elem().Kind() != reflect.Slice {
 			return errors.New("празен отговор")
 		}
+		if reflect.TypeOf(&out).Elem().Kind() == reflect.Slice && reflect.TypeOf(&out).Elem().Elem().Kind() != reflect.Uint8 {
+			var parts []json.RawMessage
+			if err := json.Unmarshal(data, &parts); err != nil {
+				return fmt.Errorf("неразбираем отговор: %w", err)
+			}
+			if len(parts) > maxList {
+				return errors.New("отговорът е твърде дълъг")
+			}
+		}
 		if err := json.Unmarshal(data, &out); err != nil {
 			return fmt.Errorf("неразбираем отговор: %w", err)
 		}

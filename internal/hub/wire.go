@@ -19,7 +19,10 @@ import (
 const (
 	registryVersion = 1
 	maxRequest      = 1 << 20
-	maxAnswer       = 64 << 20
+	// The largest answer has ten results of a mebibyte in base64.
+	maxAnswer = 32 << 20
+	// maxList keeps many small elements from taking far more memory than text.
+	maxList = 10000
 )
 
 type request struct {

@@ -116,7 +116,7 @@ func (a app) approve(check, name string, reinstall bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s е одобрена, ID %s. Машината ще довърши регистрацията сама до минута.\n", m.Ref(), m.ID)
+	fmt.Printf("%s е одобрена, проект %s, ID %s. Машината ще довърши регистрацията сама до минута.\n", m.Ref(), m.Project, m.ID)
 	return nil
 }
 

@@ -52,6 +52,22 @@ type memory struct {
 	Meeting  *Meeting             `json:"meeting,omitempty"`
 	// NextMeeting was sent to the registry, but its answer may have been lost.
 	NextMeeting *Meeting `json:"next_meeting,omitempty"`
+	// Past keeps the last numbers of forgotten machines, so that they are not
+	// signed again if a machine returns.
+	Past map[string]numbers `json:"past,omitempty"`
+}
+
+type numbers struct {
+	Order   uint64 `json:"order"`
+	Release uint64 `json:"release"`
+}
+
+// add records a machine as it is shown now.
+func (have *memory) add(m Machine) {
+	e, past := record(m), have.Past[m.ID]
+	e.Order, e.Release = max(e.Order, past.Order), max(e.Release, past.Release)
+	delete(have.Past, m.ID)
+	have.Machines[m.ID] = e
 }
 
 type memoryOf struct {
@@ -129,8 +145,8 @@ func (k *Known) check(have *memory, m *Machine) error {
 		if !k.adopt {
 			return differs(*m, "машината не е сред познатите")
 		}
-		have.Machines[m.ID] = record(*m)
-		return nil
+		have.add(*m)
+		e = have.Machines[m.ID]
 	}
 	if e.Moving != "" && e.Moving == m.Ref() {
 		e.Tenant, e.Name, e.Moving = m.Tenant, m.Name, ""
@@ -176,7 +192,7 @@ func (k *Known) created(have *memory, m *Machine, project string) error {
 				return k.check(have, m)
 			}
 		}
-		have.Machines[m.ID] = record(*m)
+		have.add(*m)
 	}
 	return k.check(have, m)
 }
@@ -198,6 +214,23 @@ func (k *Known) checked(ref string, m *Machine) error {
 			return differs(*m, "под името %s е позната друга машина, %s", ref, mine.Short())
 		}
 		return k.check(have, m)
+	})
+}
+
+// Machines shows the known key of a machine whose key the registry has left
+// out, so that a command cannot take it for a new one.
+func (k *Known) Machines() ([]Machine, error) {
+	all, err := k.Registry.Machines()
+	if err != nil {
+		return nil, err
+	}
+	return all, k.change(func(have *memory) error {
+		for i := range all {
+			if e := have.Machines[all[i].ID]; e != nil && len(all[i].Key) == 0 {
+				all[i].Key = e.Key
+			}
+		}
+		return nil
 	})
 }
 
@@ -296,7 +329,16 @@ func (k *Known) StartApproval(check, ref string, reinstall bool) (Approval, erro
 	if a.Machine.Tenant != tenant || a.Machine.Name != name {
 		return a, errors.New("регистърът избра друго име за тази машина")
 	}
-	return a, k.change(func(have *memory) error {
+	// Only the registry knows which code the machine has used, and with it the
+	// client. So the person names the client, or the machine to be replaced.
+	if !k.adopt && !exact && (tenant != "" || reinstall) {
+		full := a.Machine.Ref()
+		if tenant == "" {
+			full = "/" + full
+		}
+		return a, fmt.Errorf("според регистъра машината е %s, проект %s. Нищо не е подписано. Ако това е вярно, потвърдете с --name %s", a.Machine.Ref(), a.Machine.Project, full)
+	}
+	err = k.change(func(have *memory) error {
 		if err := k.created(have, &a.Machine, a.Joining.Project); err != nil {
 			return err
 		}
@@ -307,6 +349,7 @@ func (k *Known) StartApproval(check, ref string, reinstall bool) (Approval, erro
 		e.Invited, e.NewKey = true, key
 		return nil
 	})
+	return a, err
 }
 
 func (k *Known) PutApproval(check, ref string, reinstall bool, trust uint64, token string) (Machine, error) {
@@ -321,7 +364,37 @@ func (k *Known) PutApproval(check, ref string, reinstall bool, trust uint64, tok
 	if m.ID != i.Machine {
 		return m, errors.New("регистърът одобри друга машина")
 	}
-	return m, k.change(func(have *memory) error { return k.check(have, &m) })
+	err = k.change(func(have *memory) error { return k.check(have, &m) })
+	return m, err
+}
+
+// Revoke ends an unused invitation here before the registry is asked, so that a
+// key which comes later is not accepted.
+func (k *Known) Revoke(ref string) error {
+	id := ref
+	// A whole ID is enough also when the registry shows a changed machine.
+	if !machineID.MatchString(ref) {
+		m, err := k.Find(ref)
+		if err != nil {
+			return err
+		}
+		id = m.ID
+	}
+	set := func(change func(*memoryOf)) error {
+		return k.change(func(have *memory) error {
+			if e := have.Machines[id]; e != nil {
+				change(e)
+			}
+			return nil
+		})
+	}
+	if err := set(func(e *memoryOf) { e.Invited, e.NewKey = false, nil }); err != nil {
+		return err
+	}
+	if err := k.Registry.Revoke(id); err != nil {
+		return err
+	}
+	return set(func(e *memoryOf) { e.Key = nil })
 }
 
 // use writes a number down before the signature leaves this computer. It is
@@ -416,8 +489,14 @@ func (n *Meeting) String() string {
 }
 
 // meet records the addresses that a change should lead to, makes it and checks
-// what the registry has now.
+// what the registry has now. Only one such change runs at a time, because the
+// record has room for one.
 func (k *Known) meet(peers func([]string) []string, change func() error) error {
+	unlock, err := lockKeys(k.keys)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	now, err := k.Meeting()
 	if err != nil {
 		return err
@@ -530,22 +609,29 @@ func (k *Known) Accept(id string) (Machine, error) {
 				return fmt.Errorf("името %s е на познатата %s, първо я приемете с новото ѝ име или я забравете с nixagentctl known %s --forget", m.Ref(), other, other)
 			}
 		}
-		e := record(m)
-		if old := have.Machines[id]; old != nil {
-			e.Order, e.Release = max(e.Order, old.Order), max(e.Release, old.Release)
-		}
-		have.Machines[id] = e
+		have.forget(id)
+		have.add(m)
 		return nil
 	})
 }
 
-// Forget removes a machine from the record only.
+func (have *memory) forget(id string) {
+	if e := have.Machines[id]; e != nil {
+		if have.Past == nil {
+			have.Past = map[string]numbers{}
+		}
+		have.Past[id] = numbers{e.Order, e.Release}
+		delete(have.Machines, id)
+	}
+}
+
+// Forget removes a machine from the record only. Its last numbers stay.
 func (k *Known) Forget(id string) error {
 	return k.change(func(have *memory) error {
 		if have.Machines[id] == nil {
 			return fmt.Errorf("%w сред познатите: %s", errNoMachine, id)
 		}
-		delete(have.Machines, id)
+		have.forget(id)
 		return nil
 	})
 }

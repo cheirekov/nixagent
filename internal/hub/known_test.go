@@ -287,10 +287,14 @@ func TestApprovalFixesTheKey(t *testing.T) {
 		}
 		return j
 	}
-	if _, err := a.Approve(join(20, "pc1").Check, "", keys, false); err == nil {
+	if _, err := a.Approve(join(20, "pc1").Check, "acme/pc1", keys, false); err == nil {
 		t.Error("заета позната машина е одобрена без --reinstall")
 	}
-	m, err := a.Approve(join(21, "pc2").Check, "", keys, false)
+	two := join(21, "pc2").Check
+	if _, err := a.Approve(two, "", keys, false); err == nil || !strings.Contains(err.Error(), "--name acme/pc2") {
+		t.Error("клиентът е избран от регистъра", err)
+	}
+	m, err := a.Approve(two, "acme/pc2", keys, false)
 	if err != nil {
 		t.Fatal(err)
 	}
