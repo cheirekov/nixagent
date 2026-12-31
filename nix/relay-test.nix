@@ -95,6 +95,7 @@ in
             found = json.loads(admin.succeed(ctl + "inventory pc1 --json"))["inventory"]["network"]["listeners"]
             return any(x["port"] == 17443 and x.get("service") == "nixagent-network.service" for x in found)
 
+        admin.wait_until_succeeds(ctl + "inventory pc1 --json", timeout=120)
         retry(named, timeout_seconds=120)
 
     with subtest("connections are shown only when the machine allows it"):
