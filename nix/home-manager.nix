@@ -17,6 +17,11 @@ in
       default = true;
       description = "Report network, services and packages when they change.";
     };
+    connections = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Let the administrator see, on request and for a minute, which services talk to which addresses. Leave it off on machines of other people unless they agreed.";
+    };
     peers = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "(tcp|udp|ws|wss|quic|wg)://${peerHost}:[0-9]{1,5}");
       default = [ ];
@@ -73,6 +78,7 @@ in
         ExecStart =
           "${lib.getExe' cfg.package "nixagent"} run --kind home-manager --interval ${toString cfg.interval}s --mode ${cfg.mode} --source ${config.xdg.configHome}/nixagent/source.json"
           + " --inventory=${lib.boolToString cfg.inventory}"
+          + " --connections=${lib.boolToString cfg.connections}"
           + lib.optionalString (cfg.peers != [ ]) " --peers=${lib.concatStringsSep "," cfg.peers}"
           + lib.optionalString (cfg.notices != [ ]) " --notices=${lib.concatStringsSep "," cfg.notices}";
         Restart = "always";

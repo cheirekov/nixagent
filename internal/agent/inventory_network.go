@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cheirekov/nixagent/internal/monitor"
 	"github.com/cheirekov/nixagent/internal/proto"
 )
 
@@ -94,6 +95,34 @@ func readNetwork(ctx context.Context, n *proto.NetworkInfo, peers []string) bool
 	var resolved bool
 	n.Meeting, resolved = meeting(ctx, peers, established)
 	return ok && resolved
+}
+
+// nameListeners adds the service behind each open port. Without an answer from
+// the kernel the list stays as it was.
+func nameListeners(list []proto.Listener, sockets *monitor.Sockets) {
+	type key struct {
+		tcp  bool
+		addr netip.AddrPort
+	}
+	names := map[key]string{}
+	for _, tcp := range []bool{true, false} {
+		all, err := sockets.Read(tcp)
+		if err != nil {
+			continue
+		}
+		for _, s := range all {
+			k := key{tcp, s.Local}
+			// Several services may share one UDP port. The choice must not change between reports.
+			if old, found := names[k]; s.Listen && s.Service != "" && (!found || s.Service < old) {
+				names[k] = s.Service
+			}
+		}
+	}
+	for j := range list {
+		if ip, err := netip.ParseAddr(list[j].Addr); err == nil {
+			list[j].Service = names[key{strings.HasPrefix(list[j].Proto, "tcp"), netip.AddrPortFrom(ip, uint16(list[j].Port))}]
+		}
+	}
 }
 
 // Only local users. A directory service could delay the report.

@@ -66,7 +66,9 @@ type Agent struct {
 	Network   string
 	Peers     []string
 	Inventory bool
-	inventory inventoryState
+	// Connections allows the administrator to see who this machine talks to.
+	Connections bool
+	inventory   inventoryState
 
 	notice      proto.Notice
 	previous    []string
@@ -105,6 +107,9 @@ func (a *Agent) path(name string) string { return filepath.Join(a.Dir, name) }
 
 func (a *Agent) capabilities() []string {
 	out := []string{proto.ActionConfig, proto.ActionProcesses}
+	if a.Connections {
+		out = append(out, proto.ActionConnections)
+	}
 	if a.Mode == ModeStage || a.Mode == ModeApply {
 		out = append(out, proto.ActionStage)
 	}

@@ -23,6 +23,7 @@ in
       services.nixagent = {
         enable = true;
         interval = 5;
+        connections = true;
         network = {
           enable = true;
           name = "nixagent-test";
@@ -87,6 +88,15 @@ in
         # The command line of the busy process stays on the machine.
         assert "while" not in out and "nobody" in out, out
         pc1.succeed("systemctl stop busy")
+        retry(lambda _: json.loads(admin.succeed(ctl + "show pc1"))["status"]["report"]["activity"] == "", timeout_seconds=60)
+
+    with subtest("open ports name their service"):
+        retry(lambda _: "nixagent-network.service" in admin.succeed(ctl + "inventory pc1"), timeout_seconds=120)
+
+    with subtest("connections are shown only when the machine allows it"):
+        out = admin.succeed(ctl + "connections pc1 --once")
+        print(out)
+        assert "44556" in out and "nixagent-network.service" in out and "eth1" in out, out
         retry(lambda _: json.loads(admin.succeed(ctl + "show pc1"))["status"]["report"]["activity"] == "", timeout_seconds=60)
 
     with subtest("both sides return after a restart of the relay"):

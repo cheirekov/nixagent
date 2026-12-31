@@ -82,6 +82,7 @@ func (a *Agent) collect(ctx context.Context) proto.Report {
 		System: a.currentSystem(), Revision: a.source().Revision,
 		Measurements: metrics, MonitorUnavailable: err != nil,
 	}
+	r.Traffic = monitor.Traffic()
 	// An old file belongs to a relay that no longer runs.
 	if v, err := monitor.ReadRelay(monitor.RelayFile); err == nil && time.Since(time.Unix(v.Checked, 0)) < 5*time.Minute {
 		r.Relay = v

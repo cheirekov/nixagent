@@ -51,6 +51,7 @@ let
       "--interval"
       "${toString cfg.interval}s"
       "--inventory=${lib.boolToString cfg.inventory}"
+      "--connections=${lib.boolToString cfg.connections}"
       "--confirm"
       cfg.confirm
       "--mode"
@@ -71,6 +72,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Report network, services and packages when they change.";
+    };
+    connections = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Let the administrator see, on request and for a minute, which services talk to which addresses. Leave it off on machines of other people unless they agreed.";
     };
     package = lib.mkOption {
       type = lib.types.package;

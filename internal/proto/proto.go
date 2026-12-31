@@ -38,6 +38,9 @@ const (
 	ActionConfig = "config"
 	// ActionProcesses streams the busiest processes for a minute.
 	ActionProcesses = "processes"
+	// ActionConnections streams the TCP connections for a minute. The machine's
+	// own configuration has to allow it.
+	ActionConnections = "connections"
 )
 
 // Result states.
@@ -179,6 +182,8 @@ type Report struct {
 	RebootNeeded  bool      `json:"reboot_needed"`
 	Measurements
 	// Relay is present when a meeting node runs on the same machine.
+	// Traffic is missing when no real network card is visible, as in a container.
+	Traffic            *Traffic     `json:"traffic,omitempty"`
 	Relay              *RelayStatus `json:"relay,omitempty"`
 	MonitorUnavailable bool         `json:"monitor_unavailable,omitempty"`
 	Activity           string       `json:"activity"`
@@ -210,7 +215,41 @@ type Process struct {
 	Name   string  `json:"name"`
 }
 
+// NetCounter is one interface since it was created. The speed is in bytes per second.
+type NetCounter struct {
+	Name   string  `json:"name"`
+	Rx     uint64  `json:"rx"`
+	Tx     uint64  `json:"tx"`
+	RxRate float64 `json:"rx_rate"`
+	TxRate float64 `json:"tx_rate"`
+}
+
+// Traffic is the sum of the network cards since boot.
+type Traffic struct {
+	Rx uint64 `json:"rx"`
+	Tx uint64 `json:"tx"`
+}
+
+// Connection joins the TCP connections between one service and one remote side.
+// Port belongs to the side that accepted them.
+type Connection struct {
+	In      bool    `json:"in"`
+	Remote  string  `json:"remote"`
+	Port    int     `json:"port"`
+	Service string  `json:"service"`
+	User    string  `json:"user"`
+	Count   int     `json:"count"`
+	Rx      uint64  `json:"rx"`
+	Tx      uint64  `json:"tx"`
+	RxRate  float64 `json:"rx_rate"`
+	TxRate  float64 `json:"tx_rate"`
+}
+
+// ProcessSample answers either ActionProcesses or ActionConnections.
 type ProcessSample struct {
+	Connections []Connection `json:"connections,omitempty"`
+	Interfaces  []NetCounter `json:"interfaces,omitempty"`
+
 	Time         time.Time `json:"time"`
 	Total        int       `json:"total"`
 	Load1        float64   `json:"load1"`

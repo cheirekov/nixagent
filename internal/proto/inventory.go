@@ -57,6 +57,9 @@ type Listener struct {
 	Addr  string `json:"addr"`
 	Port  int    `json:"port"`
 	User  string `json:"user"`
+	// Service is empty for sockets of the kernel. It is omitted when empty, so
+	// the hash of an older agent stays the same.
+	Service string `json:"service,omitempty"`
 }
 
 type Service struct {
@@ -138,7 +141,7 @@ func (i *Inventory) Limit() {
 	n.Listeners = n.Listeners[:min(len(n.Listeners), 4096)]
 	for j := range n.Listeners {
 		v := &n.Listeners[j]
-		cleanFields(&v.Proto, &v.Addr, &v.User)
+		cleanFields(&v.Proto, &v.Addr, &v.User, &v.Service)
 	}
 	i.Services = i.Services[:min(len(i.Services), 4096)]
 	for j := range i.Services {

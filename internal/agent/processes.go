@@ -31,7 +31,14 @@ func (a *Agent) watchProcesses(ctx context.Context, o proto.Order) (string, erro
 	ctx, cancel := context.WithTimeout(ctx, min(left, watchTime))
 	defer cancel()
 	var p monitor.Processes
-	p.Sample()
+	sample := func() (proto.ProcessSample, error) { return p.Sample(), nil }
+	if o.Action == proto.ActionConnections {
+		var c monitor.Connections
+		sample = c.Sample
+	}
+	if _, err := sample(); err != nil {
+		return "", err
+	}
 	pause, sent := min(time.Second, watchPause), 0
 	var last error
 	for sleep(ctx, pause) {
@@ -42,8 +49,13 @@ func (a *Agent) watchProcesses(ctx context.Context, o proto.Order) (string, erro
 		if waiting {
 			break
 		}
+		now, err := sample()
+		if err != nil {
+			last = err
+			continue
+		}
 		var res proto.ProcessResponse
-		if err := post(ctx, c, addr, "/v1/processes", proto.ProcessRequest{V: proto.Version, Seq: o.Seq, Sample: p.Sample()}, &res); err != nil {
+		if err := post(ctx, c, addr, "/v1/processes", proto.ProcessRequest{V: proto.Version, Seq: o.Seq, Sample: now}, &res); err != nil {
 			last = err
 			continue
 		}

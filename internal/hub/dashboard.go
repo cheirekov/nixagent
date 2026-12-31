@@ -177,6 +177,9 @@ func (s Store) search(cards []card, q string) []hit {
 		for _, v := range inv.Network.VPNs {
 			add("VPN "+v.Kind+" "+v.Name, v.Kind, v.Name)
 		}
+		for _, l := range inv.Network.Listeners {
+			add(fmt.Sprintf("порт %d %s, %s", l.Port, l.Proto, l.Service), fmt.Sprintf("порт %d", l.Port), l.Service)
+		}
 		for _, v := range inv.Services {
 			add("услуга "+v.Name+", "+v.Active, v.Name, v.Description)
 		}
@@ -188,11 +191,15 @@ func (s Store) search(cards []card, q string) []hit {
 }
 
 type sample struct {
-	Time         time.Time    `json:"time"`
-	Load1        float64      `json:"load1"`
-	MemAvailable uint64       `json:"mem_available"`
-	TempC        float64      `json:"temp_c"`
-	Disks        []proto.Disk `json:"disks"`
+	Time         time.Time      `json:"time"`
+	Load1        float64        `json:"load1"`
+	MemAvailable uint64         `json:"mem_available"`
+	TempC        float64        `json:"temp_c"`
+	Disks        []proto.Disk   `json:"disks"`
+	Traffic      *proto.Traffic `json:"traffic"`
+	// Speeds in bytes per second since the previous sample.
+	rx, tx   float64
+	measured bool
 }
 
 func (s Store) history(id string, since time.Time) []sample {
@@ -265,7 +272,22 @@ func draw(title string, samples []sample, from, to time.Time, format func(float6
 	return c
 }
 
+// speeds turns the counters into speeds. A restart of the machine or a gap in
+// the reports gives no speed, because the average would hide what happened.
+func speeds(samples []sample) {
+	for i := 1; i < len(samples); i++ {
+		a, b := samples[i-1], &samples[i]
+		seconds := b.Time.Sub(a.Time).Seconds()
+		if a.Traffic == nil || b.Traffic == nil || b.Traffic.Rx < a.Traffic.Rx || b.Traffic.Tx < a.Traffic.Tx || seconds < 1 || seconds > 900 {
+			continue
+		}
+		b.rx, b.tx, b.measured = float64(b.Traffic.Rx-a.Traffic.Rx)/seconds, float64(b.Traffic.Tx-a.Traffic.Tx)/seconds, true
+	}
+}
+
 func charts(samples []sample, from, to time.Time) []*chart {
+	speeds(samples)
+	speed := func(v float64) string { return Bytes(uint64(v)) + "/s" }
 	size := func(v float64) string { return Bytes(uint64(v)) }
 	all := []*chart{
 		draw("Товар", samples, from, to, func(v float64) string { return fmt.Sprintf("%.2f", v) }, func(s sample) (float64, bool) { return s.Load1, true }),
@@ -278,6 +300,8 @@ func charts(samples []sample, from, to time.Time) []*chart {
 			}
 			return 0, false
 		}),
+		draw("Получава от мрежата", samples, from, to, speed, func(s sample) (float64, bool) { return s.rx, s.measured }),
+		draw("Изпраща в мрежата", samples, from, to, speed, func(s sample) (float64, bool) { return s.tx, s.measured }),
 		draw("Температура", samples, from, to, func(v float64) string { return fmt.Sprintf("%.0f °C", v) }, func(s sample) (float64, bool) { return s.TempC, s.TempC > 0 }),
 	}
 	return slices.DeleteFunc(all, func(c *chart) bool { return c == nil })

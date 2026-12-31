@@ -258,7 +258,7 @@ func (a *Agent) verify(t proto.Task, trust proto.Trust, now time.Time) (proto.Or
 	if !supported {
 		return o, r, fmt.Errorf("действието %q не е разрешено на тази машина", o.Action)
 	}
-	if o.Action == proto.ActionConfig || o.Action == proto.ActionProcesses {
+	if o.Action == proto.ActionConfig || o.Action == proto.ActionProcesses || o.Action == proto.ActionConnections {
 		return o, r, nil
 	}
 	if t.Release == nil {
@@ -387,7 +387,7 @@ func (a *Agent) execute(ctx context.Context, q queued) (json.RawMessage, string,
 	case proto.ActionConfig:
 		data, err := a.export()
 		return data, "", err
-	case proto.ActionProcesses:
+	case proto.ActionProcesses, proto.ActionConnections:
 		message, err := a.watchProcesses(ctx, q.Order)
 		return nil, message, err
 	case proto.ActionStage:

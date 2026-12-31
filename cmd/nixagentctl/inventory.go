@@ -63,9 +63,9 @@ func printInventory(w io.Writer, v hub.InventoryView) error {
 	for _, x := range n.VPNs {
 		fmt.Fprintf(t, "%s\t%s\t%s\t%s\t%s\n", x.Name, x.Kind, x.Interface, x.Service, yes(x.Active))
 	}
-	heading("Протокол\tАдрес\tПорт\tПотребител")
+	heading("Протокол\tАдрес\tПорт\tУслуга\tПотребител")
 	for _, x := range n.Listeners {
-		fmt.Fprintf(t, "%s\t%s\t%d\t%s\n", x.Proto, x.Addr, x.Port, x.User)
+		fmt.Fprintf(t, "%s\t%s\t%d\t%s\t%s\n", x.Proto, x.Addr, x.Port, x.Service, x.User)
 	}
 	heading("Услуга\tСъстояние\tПри старт\tПотребител\tРестарт\tБрой\tОписание")
 	for _, x := range i.Services {

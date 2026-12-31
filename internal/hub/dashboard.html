@@ -120,8 +120,8 @@ polyline { fill: none; stroke: currentColor; stroke-width: 1.5; vector-effect: n
 {{range .Network.VPNs}}<tr><td>{{.Name}}</td><td>{{.Kind}}</td><td>{{if .Active}}<span class="on">работи</span>{{else}}спрян{{end}}</td><td>{{.Interface}}</td><td>{{.Service}}</td></tr>{{end}}</table></div>{{else}}<p>Няма открит VPN.</p>{{end}}
 <details><summary>Маршрути ({{len .Network.Routes}})</summary><div class="scroll"><table><tr><th>Към</th><th>През</th><th>Интерфейс</th><th>Метрика</th></tr>
 {{range .Network.Routes}}<tr><td>{{.Dest}}</td><td>{{.Gateway}}</td><td>{{.Interface}}</td><td>{{.Metric}}</td></tr>{{end}}</table></div></details>
-<details><summary>Отворени портове ({{len .Network.Listeners}})</summary><p class="dim">Слушащи програми. Защитната стена може да ги спира отвън.</p><div class="scroll"><table><tr><th>Порт</th><th>Протокол</th><th>Адрес</th><th>Потребител</th></tr>
-{{range .Network.Listeners}}<tr><td>{{.Port}}</td><td>{{.Proto}}</td><td>{{.Addr}}</td><td>{{.User}}</td></tr>{{end}}</table></div></details>
+<details><summary>Отворени портове ({{len .Network.Listeners}})</summary><p class="dim">Слушащи програми. Защитната стена може да ги спира отвън.</p><div class="scroll"><table><tr><th>Порт</th><th>Протокол</th><th>Адрес</th><th>Услуга</th><th>Потребител</th></tr>
+{{range .Network.Listeners}}<tr><td>{{.Port}}</td><td>{{.Proto}}</td><td>{{.Addr}}</td><td>{{.Service}}</td><td>{{.User}}</td></tr>{{end}}</table></div></details>
 <details open><summary>Услуги ({{len .Services}})</summary><div class="scroll"><table><tr><th>Услуга</th><th>Състояние</th><th>При старт</th><th>Потребител</th><th>Рестарт</th></tr>
 {{range .Services}}<tr><td>{{.Name}}<br><span class="dim">{{.Description}}</span></td><td{{if eq .Active "failed"}} class="bad"{{end}}>{{.Active}} ({{.Sub}})</td><td>{{.Enabled}}</td><td>{{.User}}</td><td>{{.Restart}}{{if .Restarts}}, {{.Restarts}} пъти{{end}}</td></tr>{{end}}</table></div></details>
 <details><summary>Пряко инсталирани пакети ({{len .Packages}})</summary><div class="scroll"><table><tr><th>Пакет</th><th>Версия</th></tr>

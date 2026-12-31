@@ -34,7 +34,7 @@ func (s *Server) processes(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, 64<<10, &req) {
 		return
 	}
-	if req.V != proto.Version || len(req.Sample.Processes) > 64 || !s.Store.asked(m.ID, req.Seq) {
+	if req.V != proto.Version || len(req.Sample.Processes) > 64 || len(req.Sample.Connections) > 64 || len(req.Sample.Interfaces) > 64 || !s.Store.asked(m.ID, req.Seq) {
 		http.Error(w, "няма такава заявка за процеси", http.StatusBadRequest)
 		return
 	}
@@ -46,13 +46,18 @@ func (s *Server) processes(w http.ResponseWriter, r *http.Request) {
 	reply(w, proto.ProcessResponse{V: proto.Version, Stop: stop})
 }
 
+// watched actions only show something for a minute and change nothing.
+func watched(action string) bool {
+	return action == proto.ActionProcesses || action == proto.ActionConnections
+}
+
 // asked reports whether the administrator ordered this sample recently.
 func (s Store) asked(id string, seq uint64) bool {
 	var t proto.Task
 	var o proto.Order
 	return files.ReadJSON(s.machine(id, "orders", seqFile(seq)), &t) == nil &&
 		proto.DecodeStrict(t.Order.Payload, &o) == nil &&
-		o.Action == proto.ActionProcesses && time.Since(o.Expires) < 2*time.Minute
+		watched(o.Action) && time.Since(o.Expires) < 2*time.Minute
 }
 
 // saveProcesses keeps the sample unless the administrator has closed the view.

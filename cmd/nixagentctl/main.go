@@ -49,6 +49,7 @@ const usage = `nixagentctl <команда> [име] [настройки]
   apply ИМЕ [--release N]         прилага последното или избрано издание
   rollback ИМЕ [--release N]      връща предишно издание
   top ИМЕ [--once]                най-натоварените процеси за една минута
+  connections ИМЕ [--once]        връзки по услуги и скорост за една минута, ако машината позволява
   config ИМЕ                      изтегля конфигурацията от машината
   trust [--addr ...]              нови адреси или ключове, подписани с ключа за възстановяване
   revoke ИМЕ                      отнема достъпа на машината
@@ -329,7 +330,9 @@ func command(cmd string, args []string) error {
 	case "rollback":
 		return a.rollback(name, *release, *replace, lifetime(24*time.Hour), *wait)
 	case "top":
-		return a.top(name, *once)
+		return a.watch(name, proto.ActionProcesses, *once)
+	case "connections":
+		return a.watch(name, proto.ActionConnections, *once)
 	case "config":
 		return a.config(name, *wait)
 	}
