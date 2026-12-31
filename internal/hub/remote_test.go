@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -66,7 +67,7 @@ func TestRegistryRefusesOddRequests(t *testing.T) {
 	hub, _ := newStore(t)
 	invite(t, hub, hub.Dir+"-keys", "pc1")
 	for _, line := range []string{
-		"", "null", "[]", "{", `{"action":"exec"}`, `{"action":"views","file":"x"}`,
+		"", "null", "[]", "{", `{"action":"views"} {}`, `{"action":"exec"}`, `{"action":"views","file":"x"}`,
 		`{"action":"inventory","id":"../../x"}`, `{"action":"results","id":"pc1","limit":1}`, `{"action":"stop-processes","id":".."}`,
 		`{"action":"put-invite"}`, `{"action":"put-join-code"}`, `{"action":"put-order"}`, `{"action":"put-notice"}`,
 	} {
@@ -135,41 +136,105 @@ func lying(t *testing.T, answers ...string) *Remote {
 }
 
 func TestAnswersOfAHostileRegistry(t *testing.T) {
-	r := lying(t,
-		`{"error":{"message":"a\u001b[2Jb"}}`,
-		`{"result":{"id":"../../x","name":"pc1"}}`,
-		`{"result":[{"id":"00000000-0000-0000-0000-000000000000","name":"a;\u001b[2J"}]}`,
-		`{"result":{"name":"x;reboot","peers":[]}}`,
-		`{"result":{"name":"good","peers":["tcp://a:b@c:1"]}}`,
-		`{"result":[{"name":"r\u001b[2J","addresses":["\u0007"],"status":{"a\u0007":{"last_error":"x\u001b"}}}]}`,
-		"добре дошли",
-	)
+	const a, b = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
+	machine := func(id, name string) string { return fmt.Sprintf(`{"result":{"id":%q,"name":%q}}`, id, name) }
+	find := func(ref string) func(*Remote) error {
+		return func(r *Remote) error { _, err := r.Find(ref); return err }
+	}
+	reject := func(r *Remote) error { return r.Reject("x") }
+	meeting := func(r *Remote) error { _, err := r.Meeting(); return err }
+	set := func(r *Remote) error { _, err := r.SetMeeting([]string{"tcp://a:1"}); return err }
+	relays := func(r *Remote) error { _, err := r.Relays(); return err }
+	waiting := func(r *Remote) error { _, err := r.Waiting(); return err }
+	for name, c := range map[string]struct {
+		answer string
+		do     func(*Remote) error
+		change bool
+	}{
+		"път като ID":         {machine("../../x", "pc1"), find("pc1"), false},
+		"невъзможно име":      {machine(a, "a;b"), find("a;b"), false},
+		"друго ID":            {machine(b, "pc1"), find(a), false},
+		"друго име":           {machine(b, "pc2"), find("pc1"), false},
+		"име вместо ID":       {machine(b, a), find(a), false},
+		"друг клиент":         {machine(b, "pc1"), find("acme/pc1"), false},
+		"празна машина":       {`{"result":null}`, find("pc1"), false},
+		"друга за покана":     {machine(b, "pc1"), func(r *Remote) error { _, err := r.PutInvite(Machine{ID: a}, 1, "", time.Now()); return err }, true},
+		"команда в мрежата":   {`{"result":{"name":"x;reboot","peers":[]}}`, meeting, false},
+		"парола в адреса":     {`{"result":{"name":"good","peers":["tcp://a:b@c:1"]}}`, meeting, false},
+		"няма мрежа":          {`{"result":null}`, set, true},
+		"други адреси":        {`{"result":{"name":"good","peers":["tcp://b:1"]}}`, set, true},
+		"адрес на relay":      {`{"result":[{"name":"r","addresses":["x"]}]}`, relays, false},
+		"име на relay":        {`{"result":[{"name":"r\u001b","addresses":[]}]}`, relays, false},
+		"код за сверка":       {`{"result":[{"check":"x\ny"}]}`, waiting, false},
+		"празно потвърждение": {"{}", reject, true},
+		"лъжливо":             {`{"result":false}`, reject, true},
+		"два отговора":        {`{"result":null} {"result":null}`, reject, true},
+		"поздрав":             {"добре дошли", reject, true},
+	} {
+		r := lying(t, c.answer, `{"result":null}`)
+		err := c.do(r)
+		if err == nil {
+			t.Errorf("%s: прието", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "може да е записана") != c.change {
+			t.Errorf("%s: неясен край: %v", name, err)
+		}
+		if r.Reject("x") == nil {
+			t.Errorf("%s: връзката се ползва след повреда", name)
+		}
+	}
+	r := lying(t, `{"error":{"message":"a\u001b[2Jb\nc"}}`, `{"result":null}`)
+	if _, err := r.Find("pc1"); err == nil || strings.ContainsAny(err.Error(), "\x1b\n") {
+		t.Errorf("%q", err)
+	}
+	if err := r.Reject("x"); err != nil {
+		t.Error("отказ прекъсва връзката", err)
+	}
 	if r.Skew < 59*time.Minute {
 		t.Error("разликата в часовниците не е видяна", r.Skew)
 	}
-	if _, err := r.Find("pc1"); err == nil || strings.Contains(err.Error(), "\x1b") {
-		t.Errorf("%q", err)
+}
+
+func TestSilentRegistryDoesNotHang(t *testing.T) {
+	r := lying(t)
+	r.limit = 100 * time.Millisecond
+	// The process stays alive and says nothing more.
+	r.lines = bufio.NewScanner(neverReader{})
+	if err := r.Reject("x"); err == nil || !strings.Contains(err.Error(), "навреме") || !strings.Contains(err.Error(), "може да е записана") {
+		t.Fatal(err)
 	}
-	if m, err := r.Find("pc1"); err == nil {
-		t.Error("прието ID", m.ID)
+}
+
+type neverReader struct{}
+
+func (neverReader) Read([]byte) (int, error) { select {} }
+
+// The registry shows one trust document for checking and another one after it.
+type changingTrust struct {
+	Registry
+	reads int
+}
+
+func (c *changingTrust) Trust() (StoredTrust, error) {
+	t, err := c.Registry.Trust()
+	if c.reads++; c.reads > 1 && err == nil {
+		t.Envelope = &proto.Envelope{Payload: []byte("evil"), Sig: []byte("evil")}
 	}
-	if _, err := r.Machines(); err == nil {
-		t.Error("прието име")
+	return t, err
+}
+
+func (c *changingTrust) PutNotice(proto.Carrier) error { return nil }
+
+func TestNoticeCarriesTheCheckedTrust(t *testing.T) {
+	hub, keys := newStore(t)
+	if _, err := hub.SetMeeting([]string{"tcp://relay.example.com:1"}); err != nil {
+		t.Fatal(err)
 	}
-	for range 2 {
-		if n, err := r.Meeting(); err == nil {
-			t.Error("приета мрежа", n)
-		}
-	}
-	relays, err := r.Relays()
-	if err != nil || len(relays) != 1 || strings.ContainsAny(relays[0].Name+relays[0].Addresses[0]+relays[0].Status["a?"].LastError, "\x1b\x07") {
-		t.Errorf("%+q %v", fmt.Sprint(relays), err)
-	}
-	if err := r.Reject("x"); err == nil || !strings.Contains(err.Error(), "може да е записана") {
-		t.Error("неясен край на промяна", err)
-	}
-	if _, err := r.Trust(); err == nil {
-		t.Error("връзката се ползва след повреда")
+	good, _ := hub.Trust()
+	c, _, err := Admin{&changingTrust{Registry: hub.Registry}}.SignNotice(keys, nil)
+	if err != nil || !bytes.Equal(c.Trust.Sig, good.Envelope.Sig) {
+		t.Fatal("известието носи непроверено доверие", err)
 	}
 }
 

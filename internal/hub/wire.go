@@ -145,6 +145,19 @@ var actions = map[string]action{
 
 var errIncomplete = errors.New("заявката е непълна")
 
+// decodeLine accepts exactly one document with known fields.
+func decodeLine(line []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("излишни данни")
+	}
+	return nil
+}
+
 // ServeRegistry answers one administrator until the input ends.
 func ServeRegistry(s Store, in io.Reader, out io.Writer) error {
 	lines := bufio.NewScanner(in)
@@ -163,10 +176,8 @@ func ServeRegistry(s Store, in io.Reader, out io.Writer) error {
 
 func respond(s Store, line []byte) answer {
 	var r request
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(&r)
 	var result any
+	err := decodeLine(line, &r)
 	if err != nil {
 		err = fmt.Errorf("неразбираема заявка, версиите на nixagentctl може да са различни: %w", err)
 	} else if a, known := actions[r.Action]; !known {

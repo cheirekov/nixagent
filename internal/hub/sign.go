@@ -130,7 +130,7 @@ func (s Admin) signNotice(keys string, sources []string) (proto.Carrier, proto.N
 	if net == nil {
 		return c, n, errors.New("първо създайте служебната мрежа с nixagentctl network")
 	}
-	t, err := s.SignedTrust(keys)
+	t, signed, err := s.trustDocument(keys)
 	if err != nil {
 		return c, n, err
 	}
@@ -141,11 +141,7 @@ func (s Admin) signNotice(keys string, sources []string) (proto.Carrier, proto.N
 	if !bytes.Equal(t.Operator, files.Public(key)) {
 		return c, n, errors.New("ключът на оператора е сменен, изпълнете trust")
 	}
-	trust, err := s.Trust()
-	if err != nil {
-		return c, n, err
-	}
-	c.Trust = trust.Envelope
+	c.Trust = signed
 	counter := filepath.Join(keys, "notice.seq")
 	var seq uint64
 	if err := files.ReadJSON(counter, &seq); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -288,29 +284,35 @@ func plainCheck(check string) string { return strings.ReplaceAll(strings.ToLower
 // SignedTrust returns only what the recovery key has signed. The registry may
 // have been changed or restored from an old copy, so its readable part is ignored.
 func (s Admin) SignedTrust(keys string) (proto.Trust, error) {
+	t, _, err := s.trustDocument(keys)
+	return t, err
+}
+
+// trustDocument also returns the signed form that was checked, for passing it on.
+func (s Admin) trustDocument(keys string) (proto.Trust, *proto.Envelope, error) {
 	var t proto.Trust
 	stored, err := s.Trust()
 	if err != nil {
-		return t, err
+		return t, nil, err
 	}
 	var recovery []byte
 	if err := files.ReadJSON(filepath.Join(keys, "recovery.pub"), &recovery); err != nil {
-		return t, err
+		return t, nil, err
 	}
 	if stored.Envelope == nil {
-		return t, errors.New("доверието в управлението не е подписано")
+		return t, nil, errors.New("доверието в управлението не е подписано")
 	}
 	if err := proto.Open(proto.DomainTrust, recovery, *stored.Envelope, &t); err != nil {
-		return t, fmt.Errorf("доверието в управлението е подменено: %w", err)
+		return t, nil, fmt.Errorf("доверието в управлението е подменено: %w", err)
 	}
 	var seq uint64
 	if err := files.ReadJSON(filepath.Join(keys, "trust.seq"), &seq); err != nil {
-		return t, err
+		return t, nil, err
 	}
 	if t.Seq < seq {
-		return t, errors.New("доверието в управлението е по-старо от последното подписано")
+		return t, nil, errors.New("доверието в управлението е по-старо от последното подписано")
 	}
-	return t, t.Validate()
+	return t, stored.Envelope, t.Validate()
 }
 
 // checkKeys finds keys that were replaced without signing a new trust document.

@@ -159,6 +159,8 @@ func TestCommandsWithARemoteRegistry(t *testing.T) {
 	}
 	h.refused("само едно от", "list", "--dir", h.store.Dir, "--hub", "ssh://hub")
 	h.ok("list", "--dir", h.store.Dir)
+	h.env = append(h.env, "NIXAGENT_HUB=")
+	h.ok("list", "--hub", "ssh://nixagent-hub@hub.example.com")
 }
 
 // Ctrl+C reaches ssh too. The machine must still be told to stop.

@@ -33,7 +33,7 @@ restrict,command="NIXAGENT_DIR=/var/lib/nixagent-hub nixagentctl registry" ssh-e
 `~/.ssh/config`. `init`, `serve`, `network-serve` и `dashboard` работят само при регистъра.
 
 ```text
-лаптоп: nixagentctl --hub ssh://nixagent-hub@hub.example.com list
+лаптоп: nixagentctl list --hub ssh://nixagent-hub@hub.example.com
           │  подписва тук
           └─ SSH ─ nixagentctl registry ─ регистър ─ nixagentctl serve ─ машини
 ```
@@ -52,8 +52,8 @@ restrict,command="NIXAGENT_DIR=/var/lib/nixagent-hub nixagentctl registry" ssh-e
 името и адресите за среща. Удостоверението за `pack` и `join-code` се създава на лаптопа и регистърът получава публичната
 му част. При `approve` го създава регистърът, защото той го предава на чакащата машина.
 
-Лаптопът маха управляващите знаци от всеки текст на регистъра и отказва невъзможни имена, ID и адреси. При
-прекъсната връзка по време на промяна командата казва, че промяната може да е записана.
+Лаптопът маха управляващите знаци от всеки текст на регистъра и отказва невъзможни имена, ID и адреси. Отказва и
+друга машина вместо посочената. Неочакван отговор или две минути мълчание прекратяват връзката. При прекъсната връзка по време на промяна командата казва, че промяната може да е записана.
 
 ## Как се подписва
 

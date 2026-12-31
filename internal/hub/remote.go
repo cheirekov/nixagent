@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"reflect"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,8 @@ type Remote struct {
 	// grace is how long an answer may take after an interruption, so that a
 	// command can still tell the machine to stop.
 	grace time.Duration
+	// limit is how long a registry with a working connection may stay silent.
+	limit time.Duration
 	// Skew is how far the clock of the registry is ahead of this one.
 	Skew time.Duration
 }
@@ -51,7 +55,7 @@ func StartRemote(cmd *exec.Cmd, messages io.Writer) (*Remote, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	r := &Remote{ctx: context.Background(), cmd: cmd, in: in, lines: bufio.NewScanner(out)}
+	r := &Remote{ctx: context.Background(), cmd: cmd, in: in, lines: bufio.NewScanner(out), limit: 5 * time.Minute}
 	r.lines.Buffer(nil, maxAnswer)
 	return r, nil
 }
@@ -66,7 +70,8 @@ func (r *Remote) Open(ctx context.Context) error {
 	if h.V != registryVersion {
 		return fmt.Errorf("регистърът е с версия %d на връзката, тук е %d, обновете nixagentctl на двете места", h.V, registryVersion)
 	}
-	r.Skew, r.grace = time.Until(h.Time), 5*time.Second
+	// Before this a person may have been typing a PIN.
+	r.Skew, r.grace, r.limit = time.Until(h.Time), 5*time.Second, 2*time.Minute
 	return nil
 }
 
@@ -78,18 +83,20 @@ func (r *Remote) Close() {
 	r.cmd.Wait()
 }
 
-func (r *Remote) exchange(q request) (json.RawMessage, error) {
+// exchange returns nil after accept has approved the result. A wrong answer ends
+// the connection, because nothing after it can be trusted to be in order.
+func (r *Remote) exchange(q request, accept func(json.RawMessage) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.fault != nil {
-		return nil, r.fault
+		return r.fault
 	}
 	data, err := json.Marshal(q)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(data) >= maxRequest {
-		return nil, errors.New("заявката към регистъра е твърде голяма")
+		return errors.New("заявката към регистъра е твърде голяма")
 	}
 	type outcome struct {
 		answer answer
@@ -103,14 +110,19 @@ func (r *Remote) exchange(q request) (json.RawMessage, error) {
 				o.err = io.EOF
 			}
 		}
-		if o.err == nil && json.Unmarshal(r.lines.Bytes(), &o.answer) != nil {
+		if o.err == nil && (decodeLine(r.lines.Bytes(), &o.answer) != nil || (o.answer.Error == nil) == (o.answer.Result == nil)) {
 			o.err = errors.New("отсреща не отговаря nixagentctl registry")
 		}
 		finished <- o
 	}()
 	var o outcome
+	silent := time.NewTimer(r.limit)
+	defer silent.Stop()
 	select {
 	case o = <-finished:
+	case <-silent.C:
+		o.err = errors.New("регистърът не отговори навреме")
+		r.cmd.Process.Kill()
 	case <-r.ctx.Done():
 		select {
 		case o = <-finished:
@@ -119,51 +131,105 @@ func (r *Remote) exchange(q request) (json.RawMessage, error) {
 			r.cmd.Process.Kill()
 		}
 	}
-	if o.err != nil {
-		r.fault = fmt.Errorf("няма връзка с регистъра: %w", o.err)
-		if actions[q.Action].change {
-			return nil, fmt.Errorf("%w. Последната промяна може да е записана, проверете преди да я повторите", r.fault)
-		}
-		return nil, r.fault
+	if e := o.answer.Error; o.err == nil && e != nil {
+		e.Message = oneLine(e.Message)
+		return e
 	}
-	if e := o.answer.Error; e != nil {
-		e.Message = printable(e.Message)
-		return nil, e
+	if o.err == nil {
+		o.err = accept(o.answer.Result)
 	}
-	return o.answer.Result, nil
+	if o.err == nil {
+		return nil
+	}
+	r.fault = fmt.Errorf("връзката с регистъра е прекратена: %w", o.err)
+	if actions[q.Action].change {
+		return fmt.Errorf("%w. Последната промяна може да е записана, проверете преди да я повторите", r.fault)
+	}
+	return r.fault
 }
 
-func ask[T any](r *Remote, q request) (T, error) {
+func ask[T any](r *Remote, q request, checks ...func(T) error) (T, error) {
 	var out, none T
-	data, err := r.exchange(q)
+	err := r.exchange(q, func(data json.RawMessage) error {
+		// Only a pointer may be missing.
+		if string(data) == "null" && reflect.TypeOf(&out).Elem().Kind() != reflect.Pointer && reflect.TypeOf(&out).Elem().Kind() != reflect.Slice {
+			return errors.New("празен отговор")
+		}
+		if err := json.Unmarshal(data, &out); err != nil {
+			return fmt.Errorf("неразбираем отговор: %w", err)
+		}
+		if err := inspect(reflect.ValueOf(&out).Elem()); err != nil {
+			return err
+		}
+		for _, check := range checks {
+			if err := check(out); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return none, err
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return none, fmt.Errorf("неразбираем отговор от регистъра: %w", err)
-	}
-	if err := inspect(reflect.ValueOf(&out).Elem()); err != nil {
 		return none, err
 	}
 	return out, nil
 }
 
+// tell expects the empty answer of an action that only succeeds or fails.
 func (r *Remote) tell(q request) error {
-	_, err := r.exchange(q)
-	return err
+	return r.exchange(q, func(data json.RawMessage) error {
+		if string(data) != "null" {
+			return errors.New("неочакван отговор")
+		}
+		return nil
+	})
+}
+
+// asked refuses another machine than the one that was named. Otherwise the
+// registry could move a signature to a machine of its choice.
+func asked(ref string) func(Machine) error {
+	return func(m Machine) error {
+		tenant, name, exact := strings.Cut(ref, "/")
+		switch {
+		case machineID.MatchString(ref) && m.ID == ref,
+			!machineID.MatchString(ref) && (exact && m.Tenant == tenant && m.Name == name ||
+				!exact && (m.Name == ref || len(ref) >= 8 && strings.HasPrefix(m.ID, ref))):
+			return nil
+		}
+		return errors.New("регистърът върна друга машина")
+	}
+}
+
+// named is stricter: a short name is a machine without a client.
+func named(ref string) func(Machine) error {
+	return func(m Machine) error {
+		if tenant, name, err := ParseRef(ref); err != nil || m.Tenant != tenant || m.Name != name {
+			return errors.New("регистърът върна друга машина")
+		}
+		return nil
+	}
 }
 
 var (
+	checkCode   = regexp.MustCompile("^[0-9a-f]{4}(?:-[0-9a-f]{4}){2}$")
 	machineID   = regexp.MustCompile("^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 	networkName = regexp.MustCompile("^[a-z0-9-]{1,40}$")
 )
 
-// inspect removes control characters from every text and refuses machines and
-// networks with impossible names. Bytes are left alone.
+// oneLine keeps a text from adding lines of its own to a table or a message.
+func oneLine(s string) string { return monitor.Printable(strings.ReplaceAll(s, "\n", " ")) }
+
+// inspect cleans every text and refuses machines, requests, networks and relays
+// with impossible names. Bytes are left alone.
 func inspect(v reflect.Value) error {
+	if r, ok := v.Interface().(proto.Result); ok {
+		// Only the answer of a machine may have more lines.
+		r.Action, r.Status, r.Message = oneLine(r.Action), oneLine(r.Status), printable(r.Message)
+		v.Set(reflect.ValueOf(r))
+		return nil
+	}
 	switch v.Kind() {
 	case reflect.String:
-		v.SetString(printable(v.String()))
+		v.SetString(oneLine(v.String()))
 	case reflect.Pointer:
 		if !v.IsNil() {
 			return inspect(v.Elem())
@@ -203,6 +269,19 @@ func inspect(v reflect.Value) error {
 		case Machine:
 			if !machineID.MatchString(x.ID) || !nameRe.MatchString(x.Name) || x.Tenant != "" && !nameRe.MatchString(x.Tenant) {
 				return errors.New("регистърът върна машина с невалидно име или ID")
+			}
+		case Joining:
+			if !checkCode.MatchString(x.Check) || x.Tenant != "" && !nameRe.MatchString(x.Tenant) {
+				return errors.New("регистърът върна невалидна чакаща машина")
+			}
+		case Relay:
+			if x.Name != "" && !nameRe.MatchString(x.Name) || x.MachineID != "" && !machineID.MatchString(x.MachineID) {
+				return errors.New("регистърът върна сървър за среща с невалидно име")
+			}
+			for _, a := range x.Addresses {
+				if !proto.ValidPeer(a) {
+					return errors.New("регистърът върна невалиден адрес за среща")
+				}
 			}
 		case Meeting:
 			if !networkName.MatchString(x.Name) {
@@ -246,11 +325,11 @@ func (r *Remote) Trust() (StoredTrust, error)  { return ask[StoredTrust](r, requ
 func (r *Remote) HubKey() ([]byte, error)      { return ask[[]byte](r, request{Action: "hub-key"}) }
 func (r *Remote) Machines() ([]Machine, error) { return ask[[]Machine](r, request{Action: "machines"}) }
 func (r *Remote) Find(ref string) (Machine, error) {
-	return ask[Machine](r, request{Action: "find", Ref: ref})
+	return ask[Machine](r, request{Action: "find", Ref: ref}, asked(ref))
 }
 func (r *Remote) Views() ([]View, error) { return ask[[]View](r, request{Action: "views"}) }
 func (r *Remote) View(ref string) (View, error) {
-	return ask[View](r, request{Action: "view", Ref: ref})
+	return ask[View](r, request{Action: "view", Ref: ref}, func(v View) error { return asked(ref)(v.Machine) })
 }
 func (r *Remote) Inventory(id string) (InventoryView, error) {
 	return ask[InventoryView](r, request{Action: "inventory", ID: id})
@@ -290,10 +369,10 @@ func (r *Remote) PutNotice(c proto.Carrier) error {
 	return r.tell(request{Action: "put-notice", Carrier: c})
 }
 func (r *Remote) ClaimMachine(ref, project string) (Machine, error) {
-	return ask[Machine](r, request{Action: "claim", Ref: ref, Project: project})
+	return ask[Machine](r, request{Action: "claim", Ref: ref, Project: project}, named(ref))
 }
 func (r *Remote) PutInvite(m Machine, trust uint64, hash string, expires time.Time) (Machine, error) {
-	return ask[Machine](r, request{Action: "put-invite", Machine: &m, Trust: trust, Hash: hash, Expires: &expires})
+	return ask[Machine](r, request{Action: "put-invite", Machine: &m, Trust: trust, Hash: hash, Expires: &expires}, asked(m.ID))
 }
 func (r *Remote) PutNetworkKey(id, invite, pubkey string) error {
 	return r.tell(request{Action: "put-network-key", ID: id, Hash: invite, Pubkey: pubkey})
@@ -309,11 +388,16 @@ func (r *Remote) PutApproval(check, ref string, reinstall bool, trust uint64, to
 }
 func (r *Remote) Reject(check string) error { return r.tell(request{Action: "reject", Check: check}) }
 func (r *Remote) Rename(id, to string) (Machine, error) {
-	return ask[Machine](r, request{Action: "rename", ID: id, To: to})
+	return ask[Machine](r, request{Action: "rename", ID: id, To: to}, asked(id), named(to))
 }
 func (r *Remote) Revoke(ref string) error { return r.tell(request{Action: "revoke", Ref: ref}) }
 func (r *Remote) SetMeeting(peers []string) (*Meeting, error) {
-	return ask[*Meeting](r, request{Action: "set-meeting", Addresses: peers})
+	return ask[*Meeting](r, request{Action: "set-meeting", Addresses: peers}, func(m *Meeting) error {
+		if m == nil || !slices.Equal(m.Peers, peers) {
+			return errors.New("регистърът върна други адреси за среща")
+		}
+		return nil
+	})
 }
 func (r *Remote) AddRelayForMachine(name string, addresses []string, note, ref string) error {
 	return r.tell(request{Action: "add-relay", Name: name, Addresses: addresses, Note: note, Ref: ref})

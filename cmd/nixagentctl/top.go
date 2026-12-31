@@ -15,7 +15,7 @@ import (
 )
 
 // watch shows the processes or the connections of a machine for up to a minute.
-func (a app) watch(name, action string, once bool) error {
+func (a app) watch(name, action string, once bool) (err error) {
 	key, err := a.key("operator")
 	if err != nil {
 		return err
@@ -38,7 +38,11 @@ func (a app) watch(name, action string, once bool) error {
 		return err
 	}
 	// Also after Ctrl+C, so that the machine does not work for nobody.
-	defer a.store.StopProcesses(m.ID, seq)
+	defer func() {
+		if stop := a.store.StopProcesses(m.ID, seq); stop != nil {
+			err = errors.Join(err, fmt.Errorf("машината не е спряна, спира сама след минута: %w", stop))
+		}
+	}()
 	fi, err := os.Stdout.Stat()
 	live := !once && err == nil && fi.Mode()&os.ModeCharDevice != 0
 	fmt.Fprintf(os.Stderr, "Чакам %s…\n", m.Name)
