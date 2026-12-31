@@ -54,7 +54,7 @@ in
     admin.wait_for_unit("multi-user.target")
     admin.succeed(ctl + "init --addr 127.0.0.1:17443", ctl + "network --peers tcp://relay1:44556")
     # A fixed name, so that the machines could be built before the test.
-    admin.succeed("sed -i 's/\"nixagent-[0-9a-f]*\"/\"nixagent-test\"/' /var/lib/hub/network.json")
+    admin.succeed("sed -i 's/\"nixagent-[0-9a-f]*\"/\"nixagent-test\"/' /var/lib/hub/network.json", ctl + "known --accept >&2")
     admin.succeed(unit + "--unit=hub ${lib.getExe packages.hub} serve")
     admin.succeed(unit + "--unit=hub-network ${lib.getExe packages.hub} network-serve")
     admin.succeed(ctl + "pack pc1 --out /root/pc1")

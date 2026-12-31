@@ -194,7 +194,7 @@ in
           if network:
               admin.succeed(ctl + "network --peers tcp://admin:11020 >&2")
               # A fixed name, so that the systems could be built before the test.
-              admin.succeed("sed -i 's/\"nixagent-[0-9a-f]*\"/\"nixagent-test\"/' /var/lib/hub/network.json", "systemctl start hub-network")
+              admin.succeed("sed -i 's/\"nixagent-[0-9a-f]*\"/\"nixagent-test\"/' /var/lib/hub/network.json", ctl + "known --accept >&2", "systemctl start hub-network")
               admin.wait_for_open_port(11020)
               admin.succeed(ctl + "notice --sources https://admin/notice.json >&2")
               admin.succeed(ctl + "pack pc1 --project nix2office --mode apply --out /root/pc1 >&2")
