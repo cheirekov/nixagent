@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -10,16 +11,24 @@ import (
 var relayNetwork = regexp.MustCompile("^[a-z0-9-]{1,40}$")
 var relayHost = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$")
 
-func relayInstall(format, network, host string, id int) (string, error) {
-	if !relayNetwork.MatchString(network) || !relayHost.MatchString(host) {
-		return "", errors.New("проверете името на мрежата и публичния адрес")
+// relayInstall prints the steps for a new server. The first network is the one
+// of this hub. The others only use the same server and see nothing of it.
+func relayInstall(format string, networks []string, host string, id int) (string, error) {
+	if len(networks) == 0 || len(networks) > 32 || !relayHost.MatchString(host) {
+		return "", errors.New("проверете публичния адрес и броя на мрежите, най-много 32")
+	}
+	for i, n := range networks {
+		// A wildcard would let strangers use the server.
+		if !relayNetwork.MatchString(n) || slices.Contains(networks[:i], n) {
+			return "", errors.New("името на мрежата е от малки латински букви, цифри и тире, до 40 знака, без повторения")
+		}
 	}
 	var script string
 	switch format {
 	case "nixos":
 		script = nixosRelay
 	case "nix":
-		script = unitRelay(nixPrepare, "/opt/nixagent-relay/bin/nixagent-relay --network @NETWORK@")
+		script = unitRelay(nixPrepare, "/opt/nixagent-relay/bin/nixagent-relay --network @FLAGS@")
 	case "systemd":
 		script = unitRelay(downloadRelay, "/usr/local/lib/nixagent-relay/start")
 	case "docker":
@@ -27,7 +36,8 @@ func relayInstall(format, network, host string, id int) (string, error) {
 	default:
 		return "", errors.New("посочете --as nixos, nix, docker или systemd")
 	}
-	return strings.NewReplacer("@NETWORK@", network, "@HOST@", host, "@ID@", strconv.Itoa(id)).Replace(script + relayAfter), nil
+	return strings.NewReplacer("@LIST@", strings.Join(networks, " "), "@LINES@", strings.Join(networks, "\n"),
+		"@FLAGS@", strings.Join(networks, " --network "), "@NIX@", strings.Join(networks, `" "`), "@HOST@", host, "@ID@", strconv.Itoa(id)).Replace(script + relayAfter), nil
 }
 
 const relayAfter = `
@@ -44,7 +54,7 @@ const nixosRelay = `# В модул на сървъра, с inputs от specialA
   imports = [ inputs.nixagent.nixosModules.relay ];
   services.nixagent-relay = {
     enable = true;
-    networks = [ "@NETWORK@" ];
+    networks = [ "@NIX@" ];
   };
 }
 `
@@ -52,7 +62,7 @@ const nixosRelay = `# В модул на сървъра, с inputs от specialA
 // Keep these options in sync with nix/relay.nix. The public network name is
 // the only input. The private key of the relay is generated on the target.
 const coreRelay = `exec easytier-core --network-name nixagent-relay \
-  --relay-network-whitelist @NETWORK@ \
+  --relay-network-whitelist "$networks" \
   --listeners tcp://0.0.0.0:44556 wss://0.0.0.0:44557 \
   --secure-mode true --no-tun true --bind-device false --disable-ipv6 true --disable-upnp true \
   --stun-servers "" --stun-servers-v6 "" --tcp-stun-servers "" \
@@ -67,6 +77,7 @@ func dockerRelay() string {
 ET_NETWORK_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d " \n")"
 test "${#ET_NETWORK_SECRET}" -eq 64
 export ET_NETWORK_SECRET
+networks="@LIST@"
 ` + coreRelay
 	compose := strings.ReplaceAll(start, "$", "$$")
 	return `# Изберете един вариант. При рестарт контейнерът създава нова собствена тайна.
@@ -194,6 +205,14 @@ target=/usr/local/lib/nixagent-relay
 install -d -m 755 "$target"
 install -m 755 "$dir/easytier-linux-$arch/easytier-core" "$target/core.new"
 mv "$target/core.new" "$target/easytier-core"
+# Имената на допуснатите мрежи, по едно на ред. Повторна инсталация не ги променя.
+install -d -m 755 /etc/nixagent-relay
+if [ ! -e /etc/nixagent-relay/networks ]; then
+  cat > /etc/nixagent-relay/networks <<'NETWORKS'
+@LINES@
+NETWORKS
+  chmod 644 /etc/nixagent-relay/networks
+fi
 cat > "$dir/start" <<'SCRIPT'
 #!/bin/sh
 set -eu
@@ -207,6 +226,14 @@ if [ ! -s secret ]; then
 fi
 ET_NETWORK_SECRET="$(cat secret)"
 export ET_NETWORK_SECRET
+list=/etc/nixagent-relay/networks
+if grep -Evq '^([a-z0-9-]{1,40})?$' "$list"; then
+  echo "Невалидно име на мрежа в $list." >&2
+  exit 1
+fi
+networks="$(grep . "$list" | sort -u | tr '\n' ' ')"
+networks="${networks% }"
+test -n "$networks" || { echo "Няма мрежи в $list." >&2; exit 1; }
 ` + coreRelay + `
 SCRIPT
 install -m 755 "$dir/start" "$target/start"

@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.0-beta.1 — unreleased
+## Unreleased
+
+Update the hub before the machines.
+
+- Open ports show the systemd service or container behind them.
+- The history shows how much the network cards receive and send.
+- `nixagentctl connections NAME` shows TCP connections by service with their speed, for a minute and only
+  when the machine sets `services.nixagent.connections = true`.
+- `nixagentctl relay install --network NAME` admits further networks. The systemd installation keeps
+  the list in `/etc/nixagent-relay/networks`.
+
+## 0.1.0-beta.1 — 2026-12-30
 
 First public version.
 

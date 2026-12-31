@@ -15,7 +15,7 @@ import (
 )
 
 func relayCommand(dir string, args []string) error {
-	usage := errors.New("използвайте relay list [--json], add ИМЕ --peers АДРЕСИ [--note БЕЛЕЖКА] [--machine ИМЕ], remove ИМЕ [--force] или install --as nixos|nix|docker|systemd")
+	usage := errors.New("използвайте relay list [--json], add ИМЕ --peers АДРЕСИ [--note БЕЛЕЖКА] [--machine ИМЕ], remove ИМЕ [--force] или install --as nixos|nix|docker|systemd [--host АДРЕС] [--network ДРУГА-МРЕЖА]...")
 	if len(args) == 0 {
 		return usage
 	}
@@ -25,6 +25,7 @@ func relayCommand(dir string, args []string) error {
 	fs.StringVar(&dir, "dir", dir, "директория на управлението")
 	var name, peers, note, format, host, machine string
 	var force, asJSON bool
+	var others []string
 	switch action {
 	case "list":
 		fs.BoolVar(&asJSON, "json", false, "изход като JSON")
@@ -43,6 +44,7 @@ func relayCommand(dir string, args []string) error {
 	case "install":
 		fs.StringVar(&format, "as", "", "начин на инсталиране")
 		fs.StringVar(&host, "host", "relay.example.com", "публичен адрес")
+		fs.Func("network", "още една мрежа, която може да ползва сървъра", func(v string) error { others = append(others, v); return nil })
 	default:
 		return usage
 	}
@@ -80,7 +82,7 @@ func relayCommand(dir string, args []string) error {
 		for used[fmt.Sprintf("relay%d", id)] {
 			id++
 		}
-		script, err := relayInstall(format, n.Name, host, id)
+		script, err := relayInstall(format, append([]string{n.Name}, others...), host, id)
 		if err != nil {
 			return err
 		}
