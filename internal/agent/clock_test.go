@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,6 +119,20 @@ func TestHeldOrder(t *testing.T) {
 		}
 		g.refused(g.answer(start.Add(time.Minute), held))
 	})
+	t.Run("спрян час, по-стар от подписания", func(t *testing.T) {
+		clockIs(t, false)
+		g := newLying(t)
+		day := start.Add(-24 * time.Hour)
+		if got := g.answer(day, g.order(proto.ActionConfig, time.Hour)); got != "" {
+			t.Fatal(got)
+		}
+		held := g.order(proto.ActionStage, time.Hour)
+		for range 5 {
+			g.answer(day)
+			g.passes(20 * time.Minute)
+		}
+		g.refused(g.answer(day, held))
+	})
 	t.Run("сверен часовник", func(t *testing.T) {
 		clockIs(t, true)
 		g := newLying(t)
@@ -129,7 +147,10 @@ func TestHeldOrder(t *testing.T) {
 		if got := g.answer(start, task); got != "" {
 			t.Fatal(got)
 		}
-		g.passes(2 * time.Hour)
+		if _, err := g.a.recheck(task); err != nil {
+			t.Fatal(err)
+		}
+		g.answer(start.Add(2 * time.Hour))
 		if _, err := g.a.recheck(task); err == nil || !strings.Contains(err.Error(), "изтекъл срок") {
 			t.Fatal(err)
 		}
@@ -187,6 +208,7 @@ func TestHonestHubWithWrongClocks(t *testing.T) {
 	t.Run("сверяването поправя прекалено напреднал час", func(t *testing.T) {
 		clockIs(t, false)
 		g := newLying(t)
+		g.a.state.TimeFloor = time.Now().AddDate(1, 0, 0) // from an enrolment
 		g.answer(time.Now().AddDate(1, 0, 0))
 		g.refused(g.answer(time.Now(), g.order(proto.ActionStage, time.Hour)))
 		synchronized = func() bool { return true }
@@ -250,5 +272,45 @@ func TestNewerOrderCancelsWaitingOnes(t *testing.T) {
 		if _, err := g.a.recheck(task); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestOrderExpiresWhileTheExecutorIsBusy(t *testing.T) {
+	clockIs(t, false)
+	g := newLying(t)
+	old := running
+	running = func() bool { return false }
+	t.Cleanup(func() { running = old })
+	apply := g.order(proto.ActionApply, time.Hour)
+	g.answer(time.Now(), apply)
+	g.a.ExecutorSocket = filepath.Join(t.TempDir(), "executor.sock")
+	l, err := net.Listen("unix", g.a.ExecutorSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	asked := make(chan struct{}, 10)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			io.Copy(io.Discard, c)
+			g.a.mu.Lock()
+			g.passes(2 * time.Hour)
+			g.a.mu.Unlock()
+			json.NewEncoder(c).Encode(executorReply{V: proto.Version, Busy: true})
+			c.Close()
+			asked <- struct{}{}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := g.a.handOver(ctx, g.a.state.Queue[0]); err == nil || !strings.Contains(err.Error(), "изтекъл срок") {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 {
+		t.Fatal("изпълнителят е питан", len(asked))
 	}
 }

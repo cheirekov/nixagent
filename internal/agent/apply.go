@@ -129,16 +129,17 @@ func (a *Agent) apply(ctx context.Context, q queued) (string, error) {
 		if err := a.stage(ctx, r); err != nil {
 			return "", err
 		}
-		// The download may have taken hours.
-		if _, err := a.recheck(q.Task); err != nil {
-			return "", err
-		}
 	}
+	return a.handOver(ctx, q)
+}
+
+func (a *Agent) handOver(ctx context.Context, q queued) (string, error) {
 	lost := 0
 	for {
 		// Finished between the two reads, or needs a (re)start.
 		active := running()
-		if j, err = readJournal(a.journalPath()); err != nil {
+		j, err := readJournal(a.journalPath())
+		if err != nil {
 			return "", err
 		}
 		if j.Seq == q.Order.Seq && j.Phase == phaseDone {
@@ -148,6 +149,12 @@ func (a *Agent) apply(ctx context.Context, q queued) (string, error) {
 			return "", errors.New(j.Reason)
 		}
 		if !active {
+			// The download may have taken hours, and so may a busy executor.
+			if j.Seq != q.Order.Seq {
+				if _, err := a.recheck(q.Task); err != nil {
+					return "", err
+				}
+			}
 			reply, err := a.request(ctx, &q.Task)
 			switch {
 			case ctx.Err() != nil:
