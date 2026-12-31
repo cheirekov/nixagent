@@ -1,9 +1,12 @@
 package hub
 
 import (
+	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -78,6 +81,31 @@ func (s Store) closedViews(id string) []uint64 {
 	_ = files.ReadJSON(s.machine(id, "processes.closed"), &out)
 	return out
 }
+
+// forgetSamples removes what a command left behind when it was killed. Who a
+// machine talks to must not stay in the registry.
+func (s Store) forgetSamples(ctx context.Context) {
+	for {
+		found, _ := filepath.Glob(s.path("machines", "*", "processes.json"))
+		for _, name := range found {
+			if unlock, err := s.Lock(); err == nil {
+				if fi, err := os.Stat(name); err == nil && time.Since(fi.ModTime()) > sampleLife {
+					if err := os.Remove(name); err != nil {
+						log.Printf("старата проба не може да се изтрие: %v", err)
+					}
+				}
+				unlock()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+const sampleLife = 2 * time.Minute
 
 // StopProcesses ends the samples of this order and removes the last one.
 func (s Store) StopProcesses(id string, seq uint64) error {

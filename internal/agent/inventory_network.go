@@ -97,30 +97,47 @@ func readNetwork(ctx context.Context, n *proto.NetworkInfo, peers []string) bool
 	return ok && resolved
 }
 
-// nameListeners adds the service behind each open port. Without an answer from
-// the kernel the list stays as it was.
-func nameListeners(list []proto.Listener, sockets *monitor.Sockets) {
-	type key struct {
-		tcp  bool
-		addr netip.AddrPort
+type listenerKey struct {
+	tcp  bool
+	addr netip.AddrPort
+}
+
+// listenerNames keeps the last answer, because one missed reading would change
+// the inventory twice.
+type listenerNames struct {
+	sockets  monitor.Sockets
+	tcp, udp map[listenerKey]string
+}
+
+func (l *listenerNames) read(what int, old map[listenerKey]string) map[listenerKey]string {
+	all, _, err := l.sockets.Read(what)
+	if err != nil {
+		return old
 	}
-	names := map[key]string{}
-	for _, tcp := range []bool{true, false} {
-		all, err := sockets.Read(tcp)
+	names := map[listenerKey]string{}
+	for _, s := range all {
+		k := listenerKey{what == monitor.TCPListeners, s.Local}
+		// Several services may share one UDP port. The choice must not change between reports.
+		if name, found := names[k]; s.Listen && s.Service != "" && (!found || s.Service < name) {
+			names[k] = s.Service
+		}
+	}
+	return names
+}
+
+// set adds the service behind each open port.
+func (l *listenerNames) set(list []proto.Listener) {
+	l.tcp, l.udp = l.read(monitor.TCPListeners, l.tcp), l.read(monitor.UDPAll, l.udp)
+	for j := range list {
+		ip, err := netip.ParseAddr(list[j].Addr)
 		if err != nil {
 			continue
 		}
-		for _, s := range all {
-			k := key{tcp, s.Local}
-			// Several services may share one UDP port. The choice must not change between reports.
-			if old, found := names[k]; s.Listen && s.Service != "" && (!found || s.Service < old) {
-				names[k] = s.Service
-			}
-		}
-	}
-	for j := range list {
-		if ip, err := netip.ParseAddr(list[j].Addr); err == nil {
-			list[j].Service = names[key{strings.HasPrefix(list[j].Proto, "tcp"), netip.AddrPortFrom(ip, uint16(list[j].Port))}]
+		at := netip.AddrPortFrom(ip, uint16(list[j].Port))
+		if strings.HasPrefix(list[j].Proto, "tcp") {
+			list[j].Service = l.tcp[listenerKey{true, at}]
+		} else {
+			list[j].Service = l.udp[listenerKey{false, at}]
 		}
 	}
 }

@@ -196,6 +196,7 @@ type sample struct {
 	MemAvailable uint64         `json:"mem_available"`
 	TempC        float64        `json:"temp_c"`
 	Disks        []proto.Disk   `json:"disks"`
+	Uptime       uint64         `json:"uptime"`
 	Traffic      *proto.Traffic `json:"traffic"`
 	// Speeds in bytes per second since the previous sample.
 	rx, tx   float64
@@ -240,10 +241,15 @@ func draw(title string, samples []sample, from, to time.Time, format func(float6
 		v float64
 	}
 	points := []point{}
+	// A sample without a value ends the line, otherwise it would hide a restart.
+	broken, missing := map[int]bool{}, false
 	for _, s := range samples {
-		if v, ok := value(s); ok {
+		v, ok := value(s)
+		if ok {
+			broken[len(points)] = missing
 			points = append(points, point{s.Time, v})
 		}
+		missing = !ok
 	}
 	if len(points) == 0 {
 		return nil
@@ -253,13 +259,16 @@ func draw(title string, samples []sample, from, to time.Time, format func(float6
 		low, high = min(low, p.v), max(high, p.v)
 	}
 	c := &chart{Title: title, Now: format(points[len(points)-1].v), Low: format(low), High: format(high)}
+	if missing {
+		c.Now = "няма данни"
+	}
 	span := high - low
 	if span == 0 {
 		span = 1
 	}
 	var line strings.Builder
 	for i, p := range points {
-		if i > 0 && p.t.Sub(points[i-1].t) > 15*time.Minute {
+		if i > 0 && (broken[i] || p.t.Sub(points[i-1].t) > 15*time.Minute) {
 			c.Lines = append(c.Lines, line.String())
 			line.Reset()
 		}
@@ -272,13 +281,14 @@ func draw(title string, samples []sample, from, to time.Time, format func(float6
 	return c
 }
 
-// speeds turns the counters into speeds. A restart of the machine or a gap in
-// the reports gives no speed, because the average would hide what happened.
+// speeds turns the counters into speeds. A restart, another set
+// of network cards or a gap in the reports gives no speed, because the average would hide what happened.
 func speeds(samples []sample) {
 	for i := 1; i < len(samples); i++ {
 		a, b := samples[i-1], &samples[i]
 		seconds := b.Time.Sub(a.Time).Seconds()
-		if a.Traffic == nil || b.Traffic == nil || b.Traffic.Rx < a.Traffic.Rx || b.Traffic.Tx < a.Traffic.Tx || seconds < 1 || seconds > 900 {
+		if a.Traffic == nil || b.Traffic == nil || b.Traffic.Rx < a.Traffic.Rx || b.Traffic.Tx < a.Traffic.Tx || seconds < 1 || seconds > 900 ||
+			float64(b.Uptime) < seconds || !slices.Equal(a.Traffic.Cards, b.Traffic.Cards) {
 			continue
 		}
 		b.rx, b.tx, b.measured = float64(b.Traffic.Rx-a.Traffic.Rx)/seconds, float64(b.Traffic.Tx-a.Traffic.Tx)/seconds, true
@@ -287,7 +297,7 @@ func speeds(samples []sample) {
 
 func charts(samples []sample, from, to time.Time) []*chart {
 	speeds(samples)
-	speed := func(v float64) string { return Bytes(uint64(v)) + "/s" }
+	speed := func(v float64) string { return Amount(uint64(v)) + "/s" }
 	size := func(v float64) string { return Bytes(uint64(v)) }
 	all := []*chart{
 		draw("Товар", samples, from, to, func(v float64) string { return fmt.Sprintf("%.2f", v) }, func(s sample) (float64, bool) { return s.Load1, true }),
@@ -518,6 +528,21 @@ func relayCards(relays []Relay, cards []card) []relayCard {
 		out = append(out, c)
 	}
 	return out
+}
+
+// Amount also suits small numbers, such as the speed of a quiet connection.
+func Amount(n uint64) string {
+	v, unit := float64(n), "B"
+	for _, next := range []string{"KiB", "MiB", "GiB", "TiB"} {
+		if v < 1024 {
+			break
+		}
+		v, unit = v/1024, next
+	}
+	if unit == "B" || v >= 100 {
+		return fmt.Sprintf("%.0f %s", v, unit)
+	}
+	return fmt.Sprintf("%.1f %s", v, unit)
 }
 
 // Short shows the readable part of a store path.

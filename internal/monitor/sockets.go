@@ -33,58 +33,81 @@ const (
 	diagBody     = 72
 	tcpOpen      = 1
 	tcpListen    = 10
-	maxSockets   = 20000
+	maxSockets   = 16000
 	cgroupMount  = "/sys/fs/cgroup"
 	tcpInfoAcked = 120
 	tcpInfoRecv  = 128
+	// Walking the control groups takes milliseconds, but services may start often.
+	scanPause = 10 * time.Second
 )
 
 // Sockets reads the socket tables and remembers the names of the control groups.
-type Sockets struct{ groups map[uint64]string }
+type Sockets struct {
+	groups  map[uint64]string
+	scanned time.Time
+}
 
-// Read returns TCP listeners and connections, or all UDP sockets.
-func (s *Sockets) Read(tcp bool) ([]Socket, error) {
-	var out []Socket
-	groups := map[int]uint64{}
+// What to read. The kernel filters, so an inventory of a busy server never
+// walks through its connections.
+const (
+	TCPListeners = iota
+	TCPAll
+	UDPAll
+)
+
+// Read reports in full whether every socket fitted within the limit.
+func (s *Sockets) Read(what int) (out []Socket, full bool, err error) {
+	protocol, states := uint8(syscall.IPPROTO_TCP), uint32(1<<tcpListen)
+	switch what {
+	case TCPAll:
+		states |= 1 << tcpOpen
+	case UDPAll:
+		protocol, states = syscall.IPPROTO_UDP, 0xffffffff
+	}
+	full = true
+	var groups []uint64
 	for _, family := range []uint8{syscall.AF_INET, syscall.AF_INET6} {
-		protocol, states := uint8(syscall.IPPROTO_TCP), uint32(1<<tcpOpen|1<<tcpListen)
-		if !tcp {
-			protocol, states = syscall.IPPROTO_UDP, 0xffffffff
-		}
-		err := diag(family, protocol, states, func(b []byte) {
-			if v, group, ok := parseDiag(b); ok && len(out) < maxSockets {
-				v.Listen = v.Listen || !tcp && !v.Remote.Addr().IsValid()
-				groups[len(out)] = group
-				out = append(out, v)
+		// Each family has its own share, so that one cannot hide the other.
+		left := maxSockets / 2
+		err := diag(family, protocol, states, func(b []byte) bool {
+			v, group, ok := parseDiag(b)
+			if !ok {
+				return true
 			}
+			if left == 0 {
+				full = false
+				return false
+			}
+			left--
+			v.Listen = v.Listen || what == UDPAll && !v.Remote.Addr().IsValid()
+			out, groups = append(out, v), append(groups, group)
+			return true
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	scanned := false
 	for i, id := range groups {
 		if id == 0 {
 			continue
 		}
 		name, known := s.groups[id]
-		if !known && !scanned {
+		if !known && time.Since(s.scanned) > scanPause {
 			s.scan()
-			scanned = true
-			name = s.groups[id]
-		}
-		if !known && s.groups[id] == "" {
-			// Another container or a service that has just ended. Do not look again.
-			s.groups[id] = ""
+			name, known = s.groups[id]
+			if !known {
+				// Another container or a service that has just ended.
+				s.groups[id] = ""
+			}
 		}
 		out[i].Service = name
 	}
-	return out, nil
+	return out, full, nil
 }
 
 // The id of a control group is the inode of its directory.
 func (s *Sockets) scan() {
-	s.groups = map[uint64]string{}
+	s.groups, s.scanned = map[uint64]string{}, time.Now()
 	_ = filepath.WalkDir(cgroupMount, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			return nil
@@ -158,7 +181,7 @@ func parseDiag(b []byte) (Socket, uint64, bool) {
 	return s, group, true
 }
 
-func diag(family, protocol uint8, states uint32, each func([]byte)) error {
+func diag(family, protocol uint8, states uint32, each func([]byte) bool) error {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, diagFamily)
 	if err != nil {
 		return err
@@ -207,7 +230,9 @@ func diag(family, protocol uint8, states uint32, each func([]byte)) error {
 				}
 				return errors.New("неочакван отговор от ядрото")
 			case diagRequest:
-				each(m.Data)
+				if !each(m.Data) {
+					return nil
+				}
 			}
 		}
 	}

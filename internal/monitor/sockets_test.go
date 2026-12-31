@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/cheirekov/nixagent/internal/proto"
 )
@@ -49,7 +50,7 @@ func TestSocketsOfThisProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	var s Sockets
-	all, err := s.Read(true)
+	all, _, err := s.Read(TCPAll)
 	if err != nil {
 		t.Skip("no socket tables here:", err)
 	}
@@ -85,6 +86,8 @@ func TestGroup(t *testing.T) {
 		open(1, "192.0.2.1:443", "198.51.100.7:5000", "nginx.service", 100, 2000),
 		open(2, "192.0.2.1:443", "198.51.100.7:5001", "nginx.service", 100, 3000),
 		open(3, "192.0.2.1:40000", "203.0.113.9:443", "nix-daemon.service", 90000, 10),
+		// The same port number as a listener on another address does not make it incoming.
+		{Listen: true, Local: at("127.0.0.1:40000"), Service: "local.service"},
 		open(4, "127.0.0.1:40001", "127.0.0.1:443", "", 1, 1),
 		open(5, "192.0.2.1:40002", "192.0.2.1:443", "", 1, 1),
 	}
@@ -96,6 +99,22 @@ func TestGroup(t *testing.T) {
 	}
 	if total != 3 || len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("%d %+v", total, got)
+	}
+}
+
+func TestSpeedNeedsACompleteEarlierReading(t *testing.T) {
+	c := Connections{last: time.Now().Add(-time.Second)}
+	s, err := c.Sample()
+	if err != nil {
+		t.Skip("no socket tables here:", err)
+	}
+	for _, v := range s.Connections {
+		if v.RxRate != 0 || v.TxRate != 0 {
+			t.Fatalf("%+v", v)
+		}
+	}
+	if c.open == nil {
+		t.Fatal("a complete reading was not kept")
 	}
 }
 

@@ -228,6 +228,8 @@ type NetCounter struct {
 type Traffic struct {
 	Rx uint64 `json:"rx"`
 	Tx uint64 `json:"tx"`
+	// Cards are the names in the sum. Another set starts a new count.
+	Cards []string `json:"cards"`
 }
 
 // Connection joins the TCP connections between one service and one remote side.
@@ -247,6 +249,8 @@ type Connection struct {
 
 // ProcessSample answers either ActionProcesses or ActionConnections.
 type ProcessSample struct {
+	// Partial says that the machine has more sockets than one sample reads.
+	Partial     bool         `json:"partial,omitempty"`
 	Connections []Connection `json:"connections,omitempty"`
 	Interfaces  []NetCounter `json:"interfaces,omitempty"`
 

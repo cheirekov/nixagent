@@ -94,11 +94,14 @@ func printProcesses(w io.Writer, name string, s proto.ProcessSample) {
 }
 
 func printConnections(w io.Writer, name string, s proto.ProcessSample) {
-	speed := func(v float64) string { return hub.Bytes(uint64(max(0, v))) + "/s" }
+	if s.Partial {
+		fmt.Fprintln(w, "Машината има повече връзки, отколкото се четат наведнъж. Списъкът и скоростите са непълни.")
+	}
+	speed := func(v float64) string { return hub.Amount(uint64(max(0, v))) + "/s" }
 	fmt.Fprintf(w, "%s  %s  TCP връзки навън и отвън %d\n\n", name, s.Time.Local().Format("15:04:05"), s.Total)
 	fmt.Fprintf(w, "%-16s %12s %12s %10s %10s\n", "ИНТЕРФЕЙС", "ПОЛУЧАВА", "ИЗПРАЩА", "ПОЛУЧЕНИ", "ИЗПРАТЕНИ")
 	for _, i := range s.Interfaces {
-		fmt.Fprintf(w, "%-16s %12s %12s %10s %10s\n", clip(i.Name, 16), speed(i.RxRate), speed(i.TxRate), hub.Bytes(i.Rx), hub.Bytes(i.Tx))
+		fmt.Fprintf(w, "%-16s %12s %12s %10s %10s\n", clip(i.Name, 16), speed(i.RxRate), speed(i.TxRate), hub.Amount(i.Rx), hub.Amount(i.Tx))
 	}
 	fmt.Fprintf(w, "\n%-7s %-39s %5s %4s %12s %12s %10s %10s  %s\n", "ПОСОКА", "ОТСРЕЩНА СТРАНА", "ПОРТ", "БРОЙ", "ПОЛУЧАВА", "ИЗПРАЩА", "ПОЛУЧЕНИ", "ИЗПРАТЕНИ", "УСЛУГА")
 	for _, c := range s.Connections {
@@ -109,7 +112,7 @@ func printConnections(w io.Writer, name string, s proto.ProcessSample) {
 		if service == "" {
 			service = "потребител " + clip(c.User, 20)
 		}
-		fmt.Fprintf(w, "%-7s %-39s %5d %4d %12s %12s %10s %10s  %s\n", way, clip(c.Remote, 39), c.Port, c.Count, speed(c.RxRate), speed(c.TxRate), hub.Bytes(c.Rx), hub.Bytes(c.Tx), service)
+		fmt.Fprintf(w, "%-7s %-39s %5d %4d %12s %12s %10s %10s  %s\n", way, clip(c.Remote, 39), c.Port, c.Count, speed(c.RxRate), speed(c.TxRate), hub.Amount(c.Rx), hub.Amount(c.Tx), service)
 	}
 	fmt.Fprintln(w, "\nБайтовете са от отварянето на връзките. UDP, например QUIC и WireGuard, се вижда само в общите числа по интерфейси.")
 }

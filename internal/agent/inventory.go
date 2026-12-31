@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cheirekov/nixagent/internal/monitor"
 	"github.com/cheirekov/nixagent/internal/proto"
 )
 
@@ -96,7 +95,7 @@ type inventoryCache struct {
 	services  []proto.Service
 	vpns      []proto.VPN
 	packages  []proto.Package
-	sockets   monitor.Sockets
+	listeners listenerNames
 }
 
 func (c *inventoryCache) collect(ctx context.Context, kind, system string, peers []string) proto.Inventory {
@@ -104,7 +103,7 @@ func (c *inventoryCache) collect(ctx context.Context, kind, system string, peers
 	if !readNetwork(ctx, &i.Network, peers) {
 		i.Unavailable = append(i.Unavailable, "network")
 	}
-	nameListeners(i.Network.Listeners, &c.sockets)
+	c.listeners.set(i.Network.Listeners)
 	if c.system != system || time.Since(c.refreshed) >= 10*time.Minute {
 		c.system, c.refreshed = system, time.Now()
 		c.services, c.vpns = services(ctx)

@@ -52,8 +52,8 @@ func TestNameListeners(t *testing.T) {
 	}
 	defer l.Close()
 	at := l.Addr().(*net.TCPAddr).AddrPort()
-	var sockets monitor.Sockets
-	all, err := sockets.Read(true)
+	var names listenerNames
+	all, _, err := names.sockets.Read(monitor.TCPListeners)
 	if err != nil {
 		t.Skip("no socket tables here:", err)
 	}
@@ -64,7 +64,7 @@ func TestNameListeners(t *testing.T) {
 		}
 	}
 	list := []proto.Listener{{Proto: "tcp", Addr: at.Addr().String(), Port: int(at.Port())}, {Proto: "tcp", Addr: netip.IPv6Unspecified().String(), Port: 1}}
-	nameListeners(list, &sockets)
+	names.set(list)
 	if list[0].Service != want || list[1].Service != "" {
 		t.Fatalf("%+v, want %q", list, want)
 	}

@@ -91,7 +91,11 @@ in
         retry(lambda _: json.loads(admin.succeed(ctl + "show pc1"))["status"]["report"]["activity"] == "", timeout_seconds=60)
 
     with subtest("open ports name their service"):
-        retry(lambda _: "nixagent-network.service" in admin.succeed(ctl + "inventory pc1"), timeout_seconds=120)
+        def named(_):
+            found = json.loads(admin.succeed(ctl + "inventory pc1 --json"))["inventory"]["network"]["listeners"]
+            return any(x["port"] == 17443 and x.get("service") == "nixagent-network.service" for x in found)
+
+        retry(named, timeout_seconds=120)
 
     with subtest("connections are shown only when the machine allows it"):
         out = admin.succeed(ctl + "connections pc1 --once")

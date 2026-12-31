@@ -232,6 +232,7 @@ func (s *Server) Serve(ctx context.Context, listen, web string) error {
 	ctx, stopProbes := context.WithCancel(ctx)
 	defer stopProbes()
 	go s.Store.probeRelays(ctx)
+	go s.Store.forgetSamples(ctx)
 	log.Printf("агентите се свързват на %s", listen)
 	select {
 	case <-ctx.Done():

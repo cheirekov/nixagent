@@ -691,7 +691,7 @@ func (s Store) SaveStatus(id string, st Status, sample bool) error {
 	}
 	line, err := json.Marshal(map[string]any{
 		"time": st.Seen, "load1": st.Report.Load1, "mem_available": st.Report.MemAvailable,
-		"temp_c": st.Report.TempC, "disks": st.Report.Disks, "traffic": st.Report.Traffic,
+		"temp_c": st.Report.TempC, "disks": st.Report.Disks, "traffic": st.Report.Traffic, "uptime": st.Report.Uptime,
 	})
 	if err != nil {
 		return err

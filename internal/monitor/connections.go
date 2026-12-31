@@ -41,16 +41,19 @@ func counters() []proto.NetCounter {
 // Traffic adds up the real network cards. Bridges and tunnels would count the
 // same bytes again.
 func Traffic() *proto.Traffic {
-	var t proto.Traffic
+	t := proto.Traffic{Cards: []string{}}
 	found := false
 	for _, c := range counters() {
 		if _, err := os.Stat(filepath.Join("/sys/class/net", c.Name, "device")); err == nil {
 			t.Rx, t.Tx, found = t.Rx+c.Rx, t.Tx+c.Tx, true
+			t.Cards = append(t.Cards, c.Name)
 		}
 	}
 	if !found {
 		return nil
 	}
+	t.Cards = t.Cards[:min(len(t.Cards), 32)]
+	slices.Sort(t.Cards)
 	return &t
 }
 
@@ -66,7 +69,7 @@ type Connections struct {
 func (c *Connections) Sample() (proto.ProcessSample, error) {
 	now := time.Now()
 	s := proto.ProcessSample{Time: now.UTC()}
-	all, err := c.sockets.Read(true)
+	all, full, err := c.sockets.Read(TCPAll)
 	if err != nil {
 		return s, err
 	}
@@ -77,10 +80,20 @@ func (c *Connections) Sample() (proto.ProcessSample, error) {
 	if !c.last.IsZero() {
 		seconds = now.Sub(c.last).Seconds()
 	}
-	s.Connections, s.Total = group(all, c.open, c.users, seconds)
-	c.last, c.open = now, map[uint64]Socket{}
-	for _, v := range all {
-		c.open[v.Cookie] = v
+	s.Partial = !full
+	// Without a complete earlier reading an old connection would look new, and
+	// everything it ever moved would count as the current speed.
+	if c.open == nil {
+		s.Connections, s.Total = group(all, nil, c.users, 0)
+	} else {
+		s.Connections, s.Total = group(all, c.open, c.users, seconds)
+	}
+	c.last, c.open = now, nil
+	if full {
+		c.open = map[uint64]Socket{}
+		for _, v := range all {
+			c.open[v.Cookie] = v
+		}
 	}
 	before := c.counters
 	c.counters = map[string]proto.NetCounter{}
@@ -113,11 +126,15 @@ func group(all []Socket, before map[uint64]Socket, users map[string]string, seco
 		service string
 		uid     uint32
 	}
-	listening := map[uint16]bool{}
+	listening := map[netip.AddrPort]bool{}
 	for _, s := range all {
 		if s.Listen {
-			listening[s.Local.Port()] = true
+			listening[s.Local] = true
 		}
+	}
+	accepted := func(at netip.AddrPort) bool {
+		return listening[at] || listening[netip.AddrPortFrom(netip.IPv6Unspecified(), at.Port())] ||
+			at.Addr().Is4() && listening[netip.AddrPortFrom(netip.IPv4Unspecified(), at.Port())]
 	}
 	found, total := map[key]*proto.Connection{}, 0
 	for _, s := range all {
@@ -125,7 +142,7 @@ func group(all []Socket, before map[uint64]Socket, users map[string]string, seco
 			continue
 		}
 		total++
-		k := key{s.Remote.Addr(), s.Remote.Port(), listening[s.Local.Port()], s.Service, s.UID}
+		k := key{s.Remote.Addr(), s.Remote.Port(), accepted(s.Local), s.Service, s.UID}
 		if k.in {
 			k.port = s.Local.Port()
 		}
