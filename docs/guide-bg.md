@@ -265,7 +265,7 @@ nixagentctl trust --addr 127.0.0.1:17443,hub.example.com:7443
    nixagentctl relay install --as nixos --host meet.example.com
    ```
 
-2. Изпълнете отпечатаните стъпки на сървъра. Вариантите docker и systemd са експериментални. Изберете `nixos`, `nix`, `docker` или
+2. Изпълнете отпечатаните стъпки на сървъра. Вариантите docker и systemd са изпробвани в Ubuntu 22.04. Изберете `nixos`, `nix`, `docker` или
    `systemd`. Командата само печата. Отворете 44556/TCP и 44557/TCP (WSS).
 3. При администратора дайте име на сървъра и подпишете адресите.
 
