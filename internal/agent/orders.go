@@ -99,8 +99,7 @@ func (a *Agent) accept(res proto.PollResponse) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	offset := time.Until(res.Time)
-	a.clockOffset = &offset
+	a.hear(res.Time)
 	if res.Trust != nil {
 		if err := a.adoptTrust(*res.Trust); err != nil {
 			log.Printf("новото доверие не е прието: %v", err)
@@ -139,11 +138,12 @@ func (a *Agent) accept(res proto.PollResponse) error {
 			continue
 		}
 		changed = true
-		order, err := a.checkTask(t, res.Time)
+		now := a.now()
+		order, err := a.checkTask(t, now)
 		if err != nil {
 			log.Printf("отказана задача %d: %v", t.Seq, err)
 			a.state.Results = append(a.state.Results, proto.Result{
-				Seq: t.Seq, Action: order.Action, Status: proto.StatusRejected, Message: err.Error(), Time: res.Time,
+				Seq: t.Seq, Action: order.Action, Status: proto.StatusRejected, Message: err.Error(), Time: now.UTC(),
 			})
 			signal(a.wake)
 			continue
@@ -292,8 +292,6 @@ func (a *Agent) checkTask(t proto.Task, now time.Time) (proto.Order, error) {
 		return o, err
 	case o.Seq <= a.state.LastOrder:
 		return o, errors.New("поръчката вече е изпълнявана или е стара")
-	case now.Before(a.state.TimeFloor.Add(-10 * time.Minute)):
-		return o, errors.New("часовникът на управлението е назад")
 	case t.Release != nil && r.Seq < a.state.LastRelease:
 		return o, errors.New("изданието е по-старо от вече прието")
 	}
@@ -311,11 +309,24 @@ func (a *Agent) checkTask(t proto.Task, now time.Time) (proto.Order, error) {
 func (a *Agent) recheck(t proto.Task) (proto.Release, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	o, r, err := a.verify(t, a.state.Trust, time.Now().Add(*a.clockOffset))
+	o, r, err := a.verify(t, a.state.Trust, a.now())
 	if err == nil && o.Action == proto.ActionApply && r.Seq < a.state.LastRelease {
 		err = errors.New("поръчката е изместена от по-ново издание")
 	}
+	if err == nil && changes(o.Action) {
+		// Whoever gave a newer order has changed their mind. Orders that only read
+		// neither cancel nor get cancelled.
+		for _, q := range a.state.Queue {
+			if q.Order.Seq > o.Seq && changes(q.Order.Action) {
+				return r, fmt.Errorf("поръчката е отменена от по-нова (%d)", q.Order.Seq)
+			}
+		}
+	}
 	return r, err
+}
+
+func changes(action string) bool {
+	return action == proto.ActionStage || action == proto.ActionApply
 }
 
 func (a *Agent) worker(ctx context.Context) {
@@ -323,7 +334,7 @@ func (a *Agent) worker(ctx context.Context) {
 		a.mu.Lock()
 		var next *queued
 		// After a restart the clock is unknown until the first contact.
-		if len(a.state.Queue) > 0 && a.clockOffset != nil {
+		if len(a.state.Queue) > 0 && !a.heard.IsZero() {
 			q := a.state.Queue[0]
 			next = &q
 			a.activity = q.Order.Action
@@ -362,7 +373,7 @@ func (a *Agent) worker(ctx context.Context) {
 func (a *Agent) record(r proto.Result) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r.Time = time.Now().Add(*a.clockOffset).UTC()
+	r.Time = a.now().UTC()
 	next := a.state
 	next.Queue = a.state.Queue[1:]
 	next.Results = append(append([]proto.Result{}, a.state.Results...), r)

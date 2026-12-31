@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A machine with a synchronized clock decides by itself whether an order has expired. Other machines use the time of
+  the hub, which can no longer go back or stand still. The clock of the administrator has to be right.
+- A new order to stage or apply cancels older ones still waiting on the machine.
+
 ## 0.1.0-beta.2 — 2026-12-31
 
 Update the hub before the machines.

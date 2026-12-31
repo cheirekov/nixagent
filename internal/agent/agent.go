@@ -32,14 +32,17 @@ type queued struct {
 }
 
 type State struct {
-	V             int            `json:"v"`
-	Machine       string         `json:"machine"`
-	Name          string         `json:"name"`
-	Project       string         `json:"project"`
-	Trust         proto.Trust    `json:"trust"`
-	LastOrder     uint64         `json:"last_order"`
-	LastRelease   uint64         `json:"last_release"`
+	V           int         `json:"v"`
+	Machine     string      `json:"machine"`
+	Name        string      `json:"name"`
+	Project     string      `json:"project"`
+	Trust       proto.Trust `json:"trust"`
+	LastOrder   uint64      `json:"last_order"`
+	LastRelease uint64      `json:"last_release"`
+	// TimeFloor is the newest time signed by the administrator. Clock is the
+	// time as of the last answer of the hub.
 	TimeFloor     time.Time      `json:"time_floor"`
+	Clock         time.Time      `json:"clock"`
 	Queue         []queued       `json:"queue"`
 	Results       []proto.Result `json:"results"`
 	Staged        string         `json:"staged"`
@@ -91,10 +94,12 @@ type Agent struct {
 	wake     chan struct{}
 	work     chan struct{}
 	addr     int
-	// clockOffset is how far the administrator's clock is ahead of ours.
-	clockOffset *time.Duration
-	contact     time.Time
-	started     time.Time
+	// heard is when the hub last told the time, by our own count.
+	heard      time.Time
+	synced     bool
+	savedClock time.Time
+	contact    time.Time
+	started    time.Time
 }
 
 const (

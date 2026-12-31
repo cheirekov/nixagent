@@ -26,7 +26,7 @@ func (a *Agent) watchProcesses(ctx context.Context, o proto.Order) (string, erro
 	}
 	defer c.CloseIdleConnections()
 	a.mu.Lock()
-	left := time.Until(o.Expires.Add(-*a.clockOffset))
+	left := o.Expires.Sub(a.now())
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, min(left, watchTime))
 	defer cancel()

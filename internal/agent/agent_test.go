@@ -287,7 +287,6 @@ func TestTaskChecks(t *testing.T) {
 		"изтекла поръчка":    {task("pc1", rel("pc1", proto.KindNixOS, time.Hour), time.Minute, operator), now.Add(2 * time.Minute), "изтекъл срок"},
 		"изтекло издание":    {task("pc1", rel("pc1", proto.KindNixOS, time.Minute), time.Hour, operator), now.Add(2 * time.Minute), "изтекло"},
 		"друг вид":           {task("pc1", rel("pc1", proto.KindHome, time.Hour), time.Hour, operator), now, "изданието е за"},
-		"часовник назад":     {task("pc1", rel("pc1", proto.KindNixOS, time.Hour), time.Hour, operator), now.Add(-time.Hour), "часовникът"},
 	} {
 		before, beforeRelease := a.state.LastOrder, a.state.LastRelease
 		if _, err := a.checkTask(c.task, c.now); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -575,8 +574,7 @@ func TestNewerReleaseReplacesQueuedApply(t *testing.T) {
 		}
 	}
 	tasks, _ := s.Pending(a.state.Machine, 0)
-	var zero time.Duration
-	a.clockOffset = &zero
+	a.hear(time.Now())
 	for _, task := range tasks {
 		if _, err := a.checkTask(task, time.Now()); err != nil {
 			t.Fatal(err)
@@ -726,8 +724,7 @@ func TestTrustChangesWhileTasksAreChecked(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks, _ := s.Pending(a.state.Machine, 0)
-	var zero time.Duration
-	a.clockOffset = &zero
+	a.hear(time.Now())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

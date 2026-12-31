@@ -51,7 +51,20 @@ let
     };
     networking.hostName = "pc1";
     # For requests in the name of a compromised agent.
-    environment.systemPackages = [ pkgs.socat ];
+    environment.systemPackages = [
+      pkgs.socat
+      # Marks the clock as kept by NTP, which the test network does not have.
+      (pkgs.writers.writePython3Bin "clock-synced" { } ''
+        import ctypes
+        import struct
+
+        ADJ_MAXERROR, ADJ_ESTERROR, ADJ_STATUS = 4, 8, 16
+        modes = ADJ_MAXERROR | ADJ_ESTERROR | ADJ_STATUS
+        timex = struct.pack("I4xqqqqi", modes, 0, 0, 0, 0, 0)
+        state = ctypes.CDLL(None).adjtimex(ctypes.create_string_buffer(timex, 512))
+        assert state == 0, state
+      '')
+    ];
     networking.firewall.enable = true;
     nix.settings = {
       substituters = lib.mkForce [ "http://admin:8080" ];
@@ -264,6 +277,13 @@ in
           pc1.fail("${asAgent} 'touch /var/lib/nixagent-executor/x'")
           pc1.fail("su -s /bin/sh nobody -c 'test -w /run/nixagent-executor.sock'")
 
+      # The restarts further down lose the mark, so later updates go by the hub again.
+      with subtest("the agent sees whether its clock is synchronized"):
+          pc1.succeed("journalctl -b -u nixagent | grep -F 'часовникът не е сверен'")
+          pc1.fail("journalctl -b -u nixagent | grep -F 'часовникът е сверен'")
+          pc1.succeed("clock-synced")
+          pc1.wait_until_succeeds("journalctl -b -u nixagent | grep -F 'часовникът е сверен'", timeout=60)
+
       def ask(request):
           pc1.succeed(f"cat > /tmp/request <<'EOF'\n{json.dumps(request)}\nEOF\nchmod 644 /tmp/request")
           return json.loads(pc1.succeed("${asAgent} '${lib.getExe pkgs.socat} -t 60 - UNIX-CONNECT:/run/nixagent-executor.sock < /tmp/request'"))
@@ -317,6 +337,7 @@ in
           pc1.wait_for_unit("nixagent.service")
           assert current() == first and profile() == first
           admin.wait_until_succeeds(ctl + "show pc1 | grep -q 'рестартира по време'")
+          pc1.succeed("journalctl -b -u nixagent | grep -F 'часовникът не е сверен'")
 
       with subtest("a killed executor goes back without the agent"):
           admin.succeed(ctl + f"deliver pc1 --apply --wait 1s --path {systems['offline']} >&2")
