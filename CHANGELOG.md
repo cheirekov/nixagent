@@ -5,6 +5,10 @@
 - A machine with a synchronized clock decides by itself whether an order has expired. Other machines use the time of
   the hub, which can no longer go back or stand still. The clock of the administrator has to be right.
 - A new order to stage or apply cancels older ones still waiting on the machine.
+- The registry can live on a server while the signing keys stay with the administrator. Commands reach it with
+  `--hub ssh://nixagent-hub@HOST`.
+- The NixOS module `services.nixagent-hub` runs the hub and its side of the service network as a separate user. The SSH
+  keys in `authorizedKeys` can run only `nixagentctl registry`.
 
 ## 0.1.0-beta.2 — 2026-12-31
 

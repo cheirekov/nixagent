@@ -9,7 +9,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,4 +19,4 @@ jobs:
       - run: nix develop -c go test -race ./...
       - run: nix develop -c nixfmt --check flake.nix nix/*.nix
       - run: nix build -L --no-link .#default .#hub .#checks.x86_64-linux.home-manager
-      - run: nix build -L --no-link .#checks.x86_64-linux.monitor .#checks.x86_64-linux.join .#checks.x86_64-linux.relay
+      - run: nix build -L --no-link .#checks.x86_64-linux.monitor .#checks.x86_64-linux.join .#checks.x86_64-linux.hub .#checks.x86_64-linux.relay
