@@ -24,6 +24,7 @@ type Server struct {
 	loaded      time.Time
 	sampled     map[string]time.Time
 	inventories map[string]*inventoryState
+	sessions    sessions
 }
 
 // lookup keeps the registry in memory for a few seconds, which is also the
@@ -77,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/poll", s.poll)
 	mux.HandleFunc("POST /v1/processes", s.processes)
 	mux.HandleFunc("POST /v1/inventory", s.inventory)
+	mux.HandleFunc("GET /v1/session", s.session)
 	return mux
 }
 
@@ -138,6 +140,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		res.Acked = append(res.Acked, result.Seq)
+		s.sessions.fail(sessionID{m.ID, result.Seq}, printable(result.Message))
 	}
 	s.mu.Lock()
 	if s.sampled == nil {
@@ -182,7 +185,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("%s: задачите не могат да се прочетат: %v", m.Name, err)
 		}
-		if len(tasks) > 0 {
+		if tasks = s.deliverable(m.ID, req.Report.Capabilities, tasks); len(tasks) > 0 {
 			res.Tasks = tasks
 		}
 		if res.WantInventory || len(res.Tasks) > 0 || len(res.Acked) > 0 || res.Trust != nil || res.Carrier != nil || !time.Now().Before(deadline) {
@@ -217,6 +220,18 @@ func (s *Server) Serve(ctx context.Context, listen, web string) error {
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: log.New(quiet{}, "", 0),
 	}
+	ctx, stopAll := context.WithCancel(ctx)
+	defer stopAll()
+	// Reports matter more than sessions.
+	if local, err := s.Store.listenSessions(); err != nil {
+		log.Printf("сервизните сесии няма да работят: %v", err)
+	} else {
+		defer local.Close()
+		if err := s.Store.closeSessions(); err != nil {
+			log.Printf("старите сесии не са приключени: %v", err)
+		}
+		go s.acceptSessions(ctx, local)
+	}
 	fail := make(chan error, 2)
 	servers := []*http.Server{agents}
 	go func() { fail <- agents.ListenAndServeTLS("", "") }()
@@ -229,8 +244,6 @@ func (s *Server) Serve(ctx context.Context, listen, web string) error {
 		go func() { fail <- dash.ListenAndServe() }()
 		log.Printf("таблото е на %s, адрес за вход дава nixagentctl dashboard", web)
 	}
-	ctx, stopProbes := context.WithCancel(ctx)
-	defer stopProbes()
 	go s.Store.probeRelays(ctx)
 	go s.Store.forgetSamples(ctx)
 	log.Printf("агентите се свързват на %s", listen)

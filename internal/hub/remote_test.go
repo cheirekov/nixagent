@@ -204,7 +204,7 @@ func TestSilentRegistryDoesNotHang(t *testing.T) {
 	// The process stays alive and says nothing more.
 	silent, end := io.Pipe()
 	t.Cleanup(func() { end.Close() })
-	r.lines = bufio.NewScanner(silent)
+	r.lines = bufio.NewReader(silent)
 	if err := r.Reject("x"); err == nil || !strings.Contains(err.Error(), "навреме") || !strings.Contains(err.Error(), "може да е записана") {
 		t.Fatal(err)
 	}

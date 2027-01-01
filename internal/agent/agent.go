@@ -49,6 +49,8 @@ type State struct {
 	StagedRelease uint64         `json:"staged_release"`
 	// Invite names the invitation used last, without its secret.
 	Invite string `json:"invite,omitempty"`
+	// Sessions are open now. After a restart they are only answered for.
+	Sessions []queued `json:"sessions,omitempty"`
 	// TrustChain keeps the signed changes since enrolment for the executor.
 	TrustChain []proto.Envelope `json:"trust_chain,omitempty"`
 }
@@ -71,7 +73,12 @@ type Agent struct {
 	Inventory bool
 	// Connections allows the administrator to see who this machine talks to.
 	Connections bool
-	inventory   inventoryState
+	// SessionSocket leads to the separate sshd. Empty means no support sessions.
+	SessionSocket  string
+	SessionHostKey string
+	SessionMax     time.Duration
+	sessions       chan queued
+	inventory      inventoryState
 
 	notice      proto.Notice
 	previous    []string
@@ -114,6 +121,9 @@ func (a *Agent) capabilities() []string {
 	out := []string{proto.ActionConfig, proto.ActionProcesses}
 	if a.Connections {
 		out = append(out, proto.ActionConnections)
+	}
+	if a.SessionSocket != "" {
+		out = append(out, proto.ActionSession)
 	}
 	if a.Mode == ModeStage || a.Mode == ModeApply {
 		out = append(out, proto.ActionStage)
@@ -313,6 +323,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		log.Printf("известието не може да се прочете: %v", err)
 	}
 	a.writePeers()
+	if err := a.forgetSessions(); err != nil {
+		log.Printf("прекъснатите сесии не са записани: %v", err)
+	}
+	a.sessions = make(chan queued, maxSessions)
 	pinned := a.state.Trust.Hub
 	c, err := a.client(a.path("agent.key"), a.state.Trust, 60*time.Second)
 	if err != nil {
@@ -330,6 +344,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer func() { cancel(); <-stopped }()
 	go a.pulse(ctx)
 	go a.worker(ctx)
+	carried := make(chan struct{})
+	go func() { defer close(carried); a.serveSessions(ctx) }()
+	defer func() { cancel(); <-carried }()
 	failures := 0
 	var lastReport time.Time
 	for ctx.Err() == nil {

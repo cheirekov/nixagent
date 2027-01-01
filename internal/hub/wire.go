@@ -3,6 +3,7 @@ package hub
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cheirekov/nixagent/internal/proto"
+	"github.com/cheirekov/nixagent/internal/stream"
 )
 
 // The registry speaks JSON, one request and one answer per line. SSH decides who
@@ -53,6 +55,9 @@ type request struct {
 	Carrier   proto.Carrier  `json:"carrier"`
 	Machine   *Machine       `json:"machine,omitempty"`
 	Code      *JoinCode      `json:"code,omitempty"`
+
+	// ctx ends when the administrator leaves while a session is being opened.
+	ctx context.Context
 }
 
 type answer struct {
@@ -149,6 +154,8 @@ var actions = map[string]action{
 	}},
 	"remove-relay":   {true, func(s Store, r request) (any, error) { return done(s.RemoveRelay(r.Name, r.Force)) }},
 	"stop-processes": {true, about(func(s Store, r request) (any, error) { return done(s.StopProcesses(r.ID, r.Seq)) })},
+	// After this answer the connection belongs to the session.
+	"open-session": {true, func(s Store, r request) (any, error) { return s.OpenSession(r.ctx, r.Envelope) }},
 }
 
 var errIncomplete = errors.New("заявката е непълна")
@@ -167,22 +174,80 @@ func decodeLine(line []byte, v any) error {
 }
 
 // ServeRegistry answers one administrator until the input ends.
-func ServeRegistry(s Store, in io.Reader, out io.Writer) error {
-	lines := bufio.NewScanner(in)
-	lines.Buffer(nil, maxRequest)
-	for lines.Scan() {
-		data, err := json.Marshal(respond(s, lines.Bytes()))
+func ServeRegistry(s Store, in io.ReadCloser, out io.WriteCloser) error {
+	lines := bufio.NewReaderSize(in, 64<<10)
+	for {
+		line, err := stream.Line(lines, maxRequest)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if _, err := out.Write(append(data, '\n')); err != nil {
+		ctx, leave := context.WithCancel(context.Background())
+		free := make(chan struct{})
+		var q struct{ Action string }
+		if json.Unmarshal(line, &q) == nil && q.Action == "open-session" {
+			// The administrator sends nothing while a session is being opened, so
+			// reading ahead only shows that the connection has ended.
+			go func() {
+				defer close(free)
+				if _, err := lines.Peek(1); err != nil {
+					leave()
+				}
+			}()
+		} else {
+			close(free)
+		}
+		a, session := respondTo(ctx, s, line)
+		data, err := json.Marshal(a)
+		if err == nil {
+			_, err = out.Write(append(data, '\n'))
+		}
+		if session != nil && err == nil {
+			stream.Join(context.Background(), session, standard{after{lines, free}, out, in})
+		} else if session != nil {
+			session.Close()
+		}
+		if session != nil || err != nil {
+			leave()
 			return err
 		}
+		<-free
+		leave()
 	}
-	return lines.Err()
+}
+
+// standard is the input and the output of the registry as one connection.
+type standard struct {
+	io.Reader
+	io.WriteCloser
+	in io.Closer
+}
+
+func (s standard) CloseWrite() error { return s.WriteCloser.Close() }
+func (s standard) Close() error      { return errors.Join(s.in.Close(), s.WriteCloser.Close()) }
+
+// after is a reader that may be used only when somebody else has finished with it.
+type after struct {
+	io.Reader
+	free <-chan struct{}
+}
+
+func (a after) Read(p []byte) (int, error) {
+	<-a.free
+	return a.Reader.Read(p)
 }
 
 func respond(s Store, line []byte) answer {
+	a, session := respondTo(context.Background(), s, line)
+	if session != nil {
+		session.Close()
+	}
+	return a
+}
+
+func respondTo(ctx context.Context, s Store, line []byte) (answer, io.ReadWriteCloser) {
 	var r request
 	var result any
 	err := decodeLine(line, &r)
@@ -191,7 +256,12 @@ func respond(s Store, line []byte) answer {
 	} else if a, known := actions[r.Action]; !known {
 		err = fmt.Errorf("регистърът не познава действието %q, обновете nixagentctl при него", r.Action)
 	} else {
+		r.ctx = ctx
 		result, err = a.run(s, r)
+	}
+	session, _ := result.(io.ReadWriteCloser)
+	if session != nil {
+		result = nil
 	}
 	var data []byte
 	if err == nil {
@@ -204,7 +274,7 @@ func respond(s Store, line []byte) answer {
 				e.Code = code
 			}
 		}
-		return answer{Error: e}
+		return answer{Error: e}, nil
 	}
-	return answer{Result: data}
+	return answer{Result: data}, session
 }

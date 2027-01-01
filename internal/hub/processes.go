@@ -54,6 +54,9 @@ func watched(action string) bool {
 	return action == proto.ActionProcesses || action == proto.ActionConnections
 }
 
+// passing actions say nothing about the state in which the machine was left.
+func passing(action string) bool { return watched(action) || action == proto.ActionSession }
+
 // asked reports whether the administrator ordered this sample recently.
 func (s Store) asked(id string, seq uint64) bool {
 	var t proto.Task

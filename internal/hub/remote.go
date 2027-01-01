@@ -18,6 +18,7 @@ import (
 
 	"github.com/cheirekov/nixagent/internal/monitor"
 	"github.com/cheirekov/nixagent/internal/proto"
+	"github.com/cheirekov/nixagent/internal/stream"
 )
 
 // Remote is a registry behind a process, usually ssh. The other side may be
@@ -26,7 +27,8 @@ type Remote struct {
 	ctx   context.Context
 	cmd   *exec.Cmd
 	in    io.WriteCloser
-	lines *bufio.Scanner
+	out   io.Closer
+	lines *bufio.Reader
 
 	mu    sync.Mutex
 	fault error
@@ -55,8 +57,7 @@ func StartRemote(cmd *exec.Cmd, messages io.Writer) (*Remote, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	r := &Remote{ctx: context.Background(), cmd: cmd, in: in, lines: bufio.NewScanner(out), limit: 5 * time.Minute}
-	r.lines.Buffer(nil, maxAnswer)
+	r := &Remote{ctx: context.Background(), cmd: cmd, in: in, out: out, lines: bufio.NewReaderSize(out, 64<<10), limit: 5 * time.Minute}
 	return r, nil
 }
 
@@ -105,12 +106,11 @@ func (r *Remote) exchange(q request, accept func(json.RawMessage) error) error {
 	finished := make(chan outcome, 1)
 	go func() {
 		var o outcome
-		if _, o.err = r.in.Write(append(data, '\n')); o.err == nil && !r.lines.Scan() {
-			if o.err = r.lines.Err(); o.err == nil {
-				o.err = io.EOF
-			}
+		var line []byte
+		if _, o.err = r.in.Write(append(data, '\n')); o.err == nil {
+			line, o.err = stream.Line(r.lines, maxAnswer)
 		}
-		if o.err == nil && (decodeLine(r.lines.Bytes(), &o.answer) != nil || (o.answer.Error == nil) == (o.answer.Result == nil)) {
+		if o.err == nil && (decodeLine(line, &o.answer) != nil || (o.answer.Error == nil) == (o.answer.Result == nil)) {
 			o.err = errors.New("отсреща не отговаря nixagentctl registry")
 		}
 		finished <- o
@@ -420,3 +420,25 @@ func (r *Remote) RemoveRelay(name string, force bool) error {
 func (r *Remote) StopProcesses(id string, seq uint64) error {
 	return r.tell(request{Action: "stop-processes", ID: id, Seq: seq})
 }
+
+// OpenSession turns the connection into the session. The registry cannot be
+// asked anything after that.
+func (r *Remote) OpenSession(ctx context.Context, env proto.Envelope) (io.ReadWriteCloser, error) {
+	if err := r.tell(request{Action: "open-session", Envelope: env}); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fault = errors.New("връзката с регистъра вече е за сесията")
+	return remoteSession{r.lines, r.in, r.out}, nil
+}
+
+type remoteSession struct {
+	io.Reader
+	in  io.WriteCloser
+	out io.Closer
+}
+
+func (s remoteSession) Write(p []byte) (int, error) { return s.in.Write(p) }
+func (s remoteSession) CloseWrite() error           { return s.in.Close() }
+func (s remoteSession) Close() error                { return errors.Join(s.in.Close(), s.out.Close()) }

@@ -51,6 +51,8 @@ const usage = `nixagentctl <команда> [име] [настройки]
   rollback ИМЕ [--release N]      връща предишно издание
   top ИМЕ [--once]                най-натоварените процеси за една минута
   connections ИМЕ [--once]        връзки по услуги и скорост за една минута, ако машината позволява
+  ssh-config ИМЕ [--accept]       настройки на ssh за сервизна сесия, --accept приема сменен SSH ключ
+  tunnel ИМЕ [--valid 30m]        пренася сервизната сесия, пуска се от ssh
   config ИМЕ                      изтегля конфигурацията от машината
   trust [--addr ...]              нови адреси или ключове, подписани с ключа за възстановяване
   revoke ИМЕ                      отнема достъпа на машината
@@ -358,6 +360,16 @@ func command(cmd string, args []string) error {
 		return a.watch(name, proto.ActionConnections, *once)
 	case "config":
 		return a.config(name, *wait)
+	case "ssh-config":
+		var given []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "dir" || f.Name == "hub" || f.Name == "keys" || f.Name == "valid" {
+				given = append(given, "--"+f.Name+"="+f.Value.String())
+			}
+		})
+		return a.sshConfig(name, given, *accept, os.Stdout)
+	case "tunnel":
+		return a.tunnel(name, lifetime(sessionLength), os.Stdin, os.Stdout)
 	}
 	return fmt.Errorf("непозната команда %q", cmd)
 }

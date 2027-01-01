@@ -25,6 +25,7 @@ const (
 	DomainOrder   = "nixagent/order/v1"
 	DomainNotice  = "nixagent/notice/v1"
 	DomainTrust   = "nixagent/trust/v1"
+	DomainSession = "nixagent/session/v1"
 )
 
 const (
@@ -41,6 +42,9 @@ const (
 	// ActionConnections streams the TCP connections for a minute. The machine's
 	// own configuration has to allow it.
 	ActionConnections = "connections"
+	// ActionSession opens a support session until the order expires. The
+	// machine's own configuration has to allow it.
+	ActionSession = "session"
 )
 
 // Result states.

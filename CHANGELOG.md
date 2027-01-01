@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Support sessions: `ssh acme-office 'command'`, file copies and `ssh -L` through the hub to a machine without an open
+  port. A separate sshd runs only while the administrator is connected, for at most 30 minutes. Off until the machine
+  sets `services.nixagent.session.enable = true`. `nixagentctl ssh-config NAME` prints the settings for ssh. Update the hub
+  before the machines.
 - A machine with a synchronized clock decides by itself whether an order has expired. Other machines use the time of
   the hub, which can no longer go back or stand still. The clock of the administrator has to be right.
 - A new order to stage or apply cancels older ones still waiting on the machine.

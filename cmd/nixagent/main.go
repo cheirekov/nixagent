@@ -72,6 +72,9 @@ func command(name string, args []string) error {
 	fs.StringVar(&a.PeersFile, "peers-file", "", "файл с допълнителните адреси за среща")
 	fs.BoolVar(&a.Inventory, "inventory", true, "изпраща опис на машината при промяна")
 	fs.BoolVar(&a.Connections, "connections", false, "позволява на администратора да вижда връзките при поискване")
+	fs.StringVar(&a.SessionSocket, "session-socket", "", "локален сокет на сервизния sshd, празно забранява сесиите")
+	fs.StringVar(&a.SessionHostKey, "session-host-key", "", "публичният SSH ключ на сервизния sshd")
+	fs.DurationVar(&a.SessionMax, "session-max", 30*time.Minute, "най-дълга сервизна сесия")
 	fs.Func("peers", "адреси за среща, разделени със запетая", func(value string) error {
 		for _, peer := range strings.Split(value, ",") {
 			if !proto.ValidPeer(peer) {

@@ -51,10 +51,10 @@ type remoteHub struct {
 	env   []string
 }
 
-func newRemoteHub(t *testing.T) remoteHub {
+func newRemoteHub(t *testing.T, addr ...string) remoteHub {
 	dir := t.TempDir()
 	h := remoteHub{t: t, store: hub.Store{Dir: filepath.Join(dir, "hub")}, keys: filepath.Join(dir, "keys")}
-	if err := h.store.Init([]string{"127.0.0.1:17443"}, h.keys); err != nil {
+	if err := h.store.Init(append(addr, "127.0.0.1:17443"), h.keys); err != nil {
 		t.Fatal(err)
 	}
 	self, err := os.Executable()

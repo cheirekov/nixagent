@@ -95,6 +95,10 @@ func (s Admin) AddRelease(name string, r proto.Release, key ed25519.PrivateKey) 
 
 // AddOrder queues an action. Release 0 means that the action needs none.
 func (s Admin) AddOrder(name, action string, release uint64, base string, valid time.Duration, key ed25519.PrivateKey) (uint64, error) {
+	return s.order(name, action, release, base, valid, key, s.PutOrder)
+}
+
+func (s Admin) order(name, action string, release uint64, base string, valid time.Duration, key ed25519.PrivateKey, put func(proto.Envelope) error) (uint64, error) {
 	var seq uint64
 	err := retry(func() error {
 		m, err := s.Find(name)
@@ -110,7 +114,7 @@ func (s Admin) AddOrder(name, action string, release uint64, base string, valid 
 		if err != nil {
 			return err
 		}
-		return s.PutOrder(env)
+		return put(env)
 	})
 	return seq, err
 }

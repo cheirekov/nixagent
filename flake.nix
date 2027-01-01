@@ -59,6 +59,7 @@
         monitor = pkgs.testers.runNixOSTest (import ./nix/monitor-test.nix { inherit self; });
         relay = pkgs.testers.runNixOSTest (import ./nix/relay-test.nix { inherit self; });
         join = pkgs.testers.runNixOSTest (import ./nix/join-test.nix { inherit self; });
+        session = pkgs.testers.runNixOSTest (import ./nix/session-test.nix { inherit self; });
         hub = pkgs.testers.runNixOSTest (import ./nix/hub-test.nix { inherit self; });
         update = pkgs.testers.runNixOSTest (import ./nix/test.nix { inherit self; });
         # UEFI with systemd-boot, through the service network, next to the user's own EasyTier.

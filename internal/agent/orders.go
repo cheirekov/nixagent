@@ -114,6 +114,7 @@ func (a *Agent) accept(res proto.PollResponse) error {
 	// Nothing below counts until it is on disk.
 	before := a.state
 	changed := false
+	var opened []queued
 
 	acked := map[uint64]bool{}
 	for _, s := range res.Acked {
@@ -140,6 +141,13 @@ func (a *Agent) accept(res proto.PollResponse) error {
 		changed = true
 		now := a.now()
 		order, err := a.checkTask(t, now)
+		if err == nil && order.Action == proto.ActionSession {
+			q := queued{Task: t, Order: order}
+			if err = a.admitSession(q); err == nil {
+				opened = append(opened, q)
+				continue
+			}
+		}
 		if err != nil {
 			log.Printf("отказана задача %d: %v", t.Seq, err)
 			a.state.Results = append(a.state.Results, proto.Result{
@@ -156,6 +164,10 @@ func (a *Agent) accept(res proto.PollResponse) error {
 			return err
 		}
 	}
+	for _, q := range opened {
+		// Never blocks, because the state admits no more than the channel holds.
+		a.sessions <- q
+	}
 	signal(a.work)
 	return nil
 }
@@ -168,6 +180,11 @@ func (a *Agent) known(seq uint64) bool {
 	}
 	for _, r := range a.state.Results {
 		if r.Seq == seq {
+			return true
+		}
+	}
+	for _, q := range a.state.Sessions {
+		if q.Task.Seq == seq {
 			return true
 		}
 	}
@@ -257,6 +274,12 @@ func (a *Agent) verify(t proto.Task, trust proto.Trust, now time.Time) (proto.Or
 	}
 	if !supported {
 		return o, r, fmt.Errorf("действието %q не е разрешено на тази машина", o.Action)
+	}
+	if o.Action == proto.ActionSession {
+		if long := o.Expires.Sub(o.Created); long <= 0 || long > a.SessionMax {
+			return o, r, fmt.Errorf("машината допуска сесии до %s", a.SessionMax)
+		}
+		return o, r, nil
 	}
 	if o.Action == proto.ActionConfig || o.Action == proto.ActionProcesses || o.Action == proto.ActionConnections {
 		return o, r, nil

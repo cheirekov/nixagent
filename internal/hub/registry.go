@@ -1,6 +1,8 @@
 package hub
 
 import (
+	"context"
+	"io"
 	"time"
 
 	"github.com/cheirekov/nixagent/internal/proto"
@@ -48,6 +50,9 @@ type Registry interface {
 	// Sample is nil until the machine has sent the first one.
 	Sample(id string, seq uint64) (*ProcessView, error)
 	StopProcesses(id string, seq uint64) error
+
+	// OpenSession stores a signed session and returns the connection to the machine.
+	OpenSession(ctx context.Context, env proto.Envelope) (io.ReadWriteCloser, error)
 }
 
 // Admin is the administrator's half, on the machine that holds the keys.

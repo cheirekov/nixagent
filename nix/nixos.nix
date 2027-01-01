@@ -57,6 +57,11 @@ let
       "--mode"
       cfg.mode
     ]
+    ++ lib.optionals cfg.session.enable [
+      "--session-socket=/run/nixagent-session.sock"
+      "--session-host-key=/var/lib/nixagent-session/ssh_host_ed25519_key.pub"
+      "--session-max=${toString cfg.session.maxMinutes}m"
+    ]
     ++ lib.optional (cfg.notices != [ ]) "--notices=${lib.concatStringsSep "," cfg.notices}"
     ++ lib.optionals net.enable [
       "--network=${net.name}"
@@ -66,6 +71,8 @@ let
   );
 in
 {
+  imports = [ ./session.nix ];
+
   options.services.nixagent = {
     enable = lib.mkEnableOption "nixagent, the pull-based management agent";
     inventory = lib.mkOption {

@@ -18,6 +18,8 @@ never ignored silently, but a careless new field would cut off every older machi
 
 1. A new field in a release, order, notice or trust document needs a new capability.
    The hub writes the field only for agents that report the capability in `capabilities`.
+   A new order action follows the same rule. The agent reports its name in `capabilities`,
+   and only when the machine allows it.
 2. Trust and notices are shared by all machines. A new field there needs a new protocol version.
 3. New fields in reports are optional, and the hub works without them.
 4. A new protocol version is announced one release before the old one is removed.

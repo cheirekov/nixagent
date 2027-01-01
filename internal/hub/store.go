@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -383,9 +382,9 @@ func (s Store) AddResult(id string, r proto.Result) error {
 	if r.Status != proto.StatusOK && r.Status != proto.StatusRejected {
 		r.Status = proto.StatusFailed
 	}
-	// Looking at processes changes nothing and must not hide a failed update,
+	// Looking at processes or a support session must not hide a failed update,
 	// also after old results are pruned.
-	if last := s.Last(id); !watched(o.Action) && (last == nil || last.Seq <= r.Seq) {
+	if last := s.Last(id); !passing(o.Action) && (last == nil || last.Seq <= r.Seq) {
 		short := r
 		short.Data = nil
 		if err := files.WriteJSON(s.machine(id, "last.json"), short); err != nil {
@@ -402,7 +401,7 @@ func (s Store) Last(id string) *proto.Result {
 		return &r
 	}
 	// Registries from before that file have no process orders either.
-	if rs, _ := s.Results(id, 1); len(rs) > 0 && !watched(rs[0].Action) {
+	if rs, _ := s.Results(id, 1); len(rs) > 0 && !passing(rs[0].Action) {
 		return &rs[0]
 	}
 	return nil
@@ -455,26 +454,10 @@ func (s Store) SaveStatus(id string, st Status, sample bool) error {
 	if err := files.WriteJSON(s.machine(id, "status.json"), st); err != nil || !sample {
 		return err
 	}
-	name := s.machine(id, "history.jsonl")
-	if fi, err := os.Stat(name); err == nil && fi.Size() > historyLimit {
-		if err := os.Rename(name, name+".1"); err != nil {
-			return err
-		}
-	}
-	line, err := json.Marshal(map[string]any{
+	return appendLine(s.machine(id, "history.jsonl"), historyLimit, map[string]any{
 		"time": st.Seen, "load1": st.Report.Load1, "mem_available": st.Report.MemAvailable,
 		"temp_c": st.Report.TempC, "disks": st.Report.Disks, "traffic": st.Report.Traffic, "uptime": st.Report.Uptime,
 	})
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(name, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.Write(append(line, '\n'))
-	return err
 }
 
 func (s Store) Revoke(name string) error {

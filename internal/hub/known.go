@@ -2,9 +2,11 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -465,6 +467,13 @@ func (k *Known) PutOrder(env proto.Envelope) error {
 		return err
 	}
 	return k.Registry.PutOrder(env)
+}
+
+func (k *Known) OpenSession(ctx context.Context, env proto.Envelope) (io.ReadWriteCloser, error) {
+	if err := k.use(env, func(e *memoryOf) *uint64 { return &e.Order }); err != nil {
+		return nil, err
+	}
+	return k.Registry.OpenSession(ctx, env)
 }
 
 func (k *Known) Rename(id, to string) (Machine, error) {
