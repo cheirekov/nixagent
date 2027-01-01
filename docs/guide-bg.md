@@ -361,28 +361,36 @@ nixagentctl relay install --as linux --host meet.example.com --network acme-net
 Тези SSH ключове могат да изпълнят само `nixagentctl registry`. Ако SSH сървърът ограничава потребителите с `AllowUsers`,
 добавете и `nixagent-hub`.
 
-За ново управление създайте регистъра на лаптопа и копирайте само него. Ключовете са в другата директория и не се копират.
-Директорията на сървъра трябва да е празна.
+Регистърът се мести със скрипта [move-registry.sh](../scripts/move-registry.sh). Ключовете са в другата директория и не се
+копират. Скриптът сравнява съдържанието на двете копия, преди да сложи новото на място, и преименува старото, за да не тръгне
+само. Иска вход в сървъра като root или със sudo без парола.
 
 ```sh
-set -o pipefail
-nixagentctl init --addr 127.0.0.1:17443,hub.example.com:7443 &&
-  nixagentctl network --peers tcp://relay.example.com:44556 &&
-  tar -C ~/.local/share/nixagent -c . |
-    ssh root@hub.example.com "runuser -u nixagent-hub -- tar -x -C /var/lib/nixagent-hub &&
-      systemctl start nixagent-hub nixagent-hub-network"
+# само за ново управление
+nixagentctl init --addr 127.0.0.1:17443,hub.example.com:7443
+nixagentctl network --peers tcp://relay.example.com:44556
+
+nixagentctl known                                  # записва познатите машини, преди регистърът да се премести
+# спрете serve и network-serve на лаптопа
+bash scripts/move-registry.sh to root@hub.example.com
+ssh root@hub.example.com systemctl start nixagent-hub nixagent-hub-network
+export NIXAGENT_HUB=ssh://nixagent-hub@hub.example.com
+nixagentctl known && nixagentctl list
 ```
 
-Проверете новото място. Преместете стария регистър настрани едва когато командата успее.
+**Връщане на лаптопа.** Старото копие на лаптопа не става, защото няма новите поръчки и резултати. Машината би си изтрила
+резултат, който старият регистър не познава. Винаги връщайте последното състояние от сървъра. Ключовете, `known.json` и
+номерата при тях остават каквито са.
 
 ```sh
-export NIXAGENT_HUB=ssh://nixagent-hub@hub.example.com
-nixagentctl list && mv ~/.local/share/nixagent ~/nixagent-old-registry
+ssh root@hub.example.com systemctl stop nixagent-hub nixagent-hub-network
+bash scripts/move-registry.sh back root@hub.example.com
+unset NIXAGENT_HUB
+# пуснете отново serve и network-serve на лаптопа
 ```
 
 - Преди копирането услугите чакат спрени. Ако създадете служебната мрежа по-късно, пуснете `nixagent-hub-network`.
 - Не пускайте едновременно управление на две места с един и същ регистър.
-- Преместването на работещо управление още не е изпробвано и ще има отделно описание.
 - Услугите отказват да тръгнат, ако в директорията има `operator.key`, `release.key` или `recovery.key`.
 - На самата машина ползвайте командите само като `nixagent-hub`. Файл, записан от root, е недостъпен за управлението.
 - Копие на `/var/lib/nixagent-hub` съдържа `hub.key` и тайната на мрежата. Пазете го шифрован.
@@ -448,8 +456,7 @@ nixagentctl notice --sources https://example.com/notice.json,nostr+wss://relay.e
 `rollback` предлага само издания, които машината е потвърдила. Списъкът е в
 регистъра, затова проверете показаното издание, ако подозирате управлението.
 
-**Преместване.** Спрете `serve`, преместете регистъра и го пуснете на новото място.
-Не пускайте стария. Адресите се сменят с `trust`, докато старото място още работи.
+**Преместване.** Вижте [управление на постоянна машина](#управление-на-постоянна-машина). Никога не пускайте старото копие.
 
 ## Версии
 

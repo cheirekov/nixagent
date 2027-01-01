@@ -16,7 +16,7 @@
       home-manager,
     }:
     let
-      version = "0.1.0-beta.2";
+      version = "0.2.0-alpha.1";
       systems = [
         "x86_64-linux"
         "aarch64-linux"

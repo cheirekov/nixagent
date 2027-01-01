@@ -46,6 +46,14 @@ func (a app) fresh(name string, reinstall bool) error {
 }
 
 func (a app) joinCode(tenant, project, mode, out string, max int, valid time.Duration) error {
+	// A missing notice stops this before the registry has a code that nobody got.
+	var p hub.Profile
+	if out != "" {
+		var err error
+		if p, err = a.store.JoinProfile(mode, a.keys); err != nil {
+			return err
+		}
+	}
 	token, c, err := a.store.NewJoinCode(tenant, project, a.keys, max, valid)
 	if err != nil {
 		return err
@@ -61,10 +69,6 @@ func (a app) joinCode(tenant, project, mode, out string, max int, valid time.Dur
 		return nil
 	}
 	if err := os.MkdirAll(out, 0o700); err != nil {
-		return err
-	}
-	p, err := a.store.JoinProfile(mode, a.keys)
-	if err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(p, "", "  ")

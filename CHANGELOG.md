@@ -9,6 +9,7 @@
   `--hub ssh://nixagent-hub@HOST`.
 - The NixOS module `services.nixagent-hub` runs the hub and its side of the service network as a separate user. The SSH
   keys in `authorizedKeys` can run only `nixagentctl registry`.
+- `scripts/move-registry.sh` moves the registry to that server and back and compares both copies.
 
 ## 0.1.0-beta.2 — 2026-12-31
 

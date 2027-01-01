@@ -49,7 +49,6 @@ in
     start_all()
     data = "/var/lib/nixagent-hub"
     ctl = "NIXAGENT_HUB=ssh://nixagent-hub@hub nixagentctl "
-    root = "ssh -i /root/.ssh/server -o IdentitiesOnly=yes root@hub "
     for m in [hub, laptop, office]:
         m.wait_for_unit("multi-user.target")
     hub.wait_for_unit("sshd.service")
@@ -63,6 +62,7 @@ in
         "install -m 600 ${keys.snakeOilPrivateKey} /root/.ssh/id_ecdsa",
         "install -m 600 ${keys.snakeOilEd25519PrivateKey} /root/.ssh/server",
         "ssh-keyscan hub > /root/.ssh/known_hosts",
+        "printf '%s\\n' 'Host server' 'HostName hub' 'User root' 'IdentityFile /root/.ssh/server' 'IdentitiesOnly yes' > /root/.ssh/config",
         "nixagentctl init --addr 127.0.0.1:17443",
         "nixagentctl network --peers tcp://hub:11020",
         # A fixed name, so that the machine could be built before the test.
@@ -70,16 +70,18 @@ in
         "nixagentctl known --accept",
     )
     with subtest("only the registry is copied"):
-        laptop.succeed(
-            "set -o pipefail; tar -C /root/.local/share/nixagent -c . | "
-            + root + "runuser -u nixagent-hub -- tar -x -C " + data
-        )
+        move = "bash ${../scripts/move-registry.sh} "
+        laptop.succeed(move + "to server")
+        laptop.fail("test -e /root/.local/share/nixagent")
         # A signing key among the data stops the hub instead of staying unnoticed.
         hub.succeed(f"touch {data}/operator.key")
         hub.fail("systemctl start nixagent-hub")
         hub.fail("systemctl start nixagent-hub-network")
         hub.succeed(f"rm {data}/operator.key", "systemctl start nixagent-hub nixagent-hub-network")
-        laptop.succeed("mv /root/.local/share/nixagent /root/old-registry")
+        # A registry in use is never copied or replaced.
+        laptop.succeed("cp -a /root/.local/share/nixagent.moved-* /root/.local/share/nixagent")
+        laptop.fail(move + "to server", move + "back server")
+        laptop.succeed("rm -r /root/.local/share/nixagent")
         hub.wait_for_open_port(7443)
         hub.wait_for_open_port(11020)
         for unit in ["nixagent-hub", "nixagent-hub-network"]:
@@ -196,5 +198,17 @@ in
         before = seen()
         time.sleep(20)
         assert seen() == before
+
+    with subtest("the registry returns to the laptop with all that is new"):
+        hub.succeed("systemctl stop nixagent-hub nixagent-hub-network")
+        last = json.loads(hub.succeed(f"runuser -u nixagent-hub -- nixagentctl show {machine} --dir {data} --keys /nonexistent"))
+        laptop.succeed(move + "back server")
+        here = json.loads(laptop.succeed(f"nixagentctl show {machine}"))
+        assert here["results"] == last["results"] and len(here["results"]) > 0
+        assert here["machine"]["next_order"] == last["machine"]["next_order"] > 1
+        laptop.succeed("nixagentctl join-code --tenant acme > /dev/null")
+        # What stayed on the server cannot start by itself.
+        hub.succeed("systemctl start nixagent-hub")
+        hub.fail("systemctl is-active nixagent-hub")
   '';
 }
