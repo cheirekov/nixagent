@@ -71,7 +71,7 @@ move `recovery.key` to offline storage.
 | Reports, inventory, dashboard | used on a real NixOS machine |
 | Service network and relay on NixOS | used on real machines |
 | Joining with approval | tested in virtual machines |
-| Hub on a server with the signing keys on a laptop | tested in virtual machines |
+| Hub on a server with the signing keys on a laptop | used on a real NixOS server |
 | Download, apply and rollback on NixOS | tested in virtual machines with GRUB and systemd-boot |
 | Home Manager | reports and downloads only |
 | Relay installer for other Linux systems | used on Ubuntu 22.04, tested in virtual machines with Fedora 45 and openSUSE Leap 16.1 |
