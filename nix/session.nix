@@ -71,7 +71,8 @@ let
   # in the journal before it starts.
   entry = pkgs.writeShellScript "nixagent-session-entry" ''
     note() {
-      LC_ALL=C.UTF-8 printf '%s: %s %q\n' "$USER" "$1" "$2" |
+      local LC_ALL=C.UTF-8
+      printf '%s: %s %s\n' "$USER" "$1" "''${2@Q}" |
         ${lib.getExe' config.systemd.package "systemd-cat"} -t nixagent-session -p info
     }
     if [ -n "$SSH_ORIGINAL_COMMAND" ]; then
@@ -249,7 +250,10 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         ExecStart = nft;
-        ExecReload = nft;
+        # Without the rules there are no sessions.
+        ExecReload = pkgs.writeShellScript "nixagent-session-firewall-reload" ''
+          ${nft} || exec ${lib.getExe' config.systemd.package "systemctl"} stop --no-block nixagent-session-firewall.service
+        '';
         ExecStop = "${lib.getExe pkgs.nftables} delete table inet nixagent_session";
       };
     };

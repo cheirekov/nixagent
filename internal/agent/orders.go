@@ -276,6 +276,9 @@ func (a *Agent) verify(t proto.Task, trust proto.Trust, now time.Time) (proto.Or
 		return o, r, fmt.Errorf("действието %q не е разрешено на тази машина", o.Action)
 	}
 	if o.Action == proto.ActionSession {
+		if o.Created.After(now.Add(5 * time.Minute)) {
+			return o, r, errors.New("поръчката е от бъдещето, сверете часовниците")
+		}
 		if long := o.Expires.Sub(o.Created); long <= 0 || long > a.SessionMax {
 			return o, r, fmt.Errorf("машината допуска сесии до %s", a.SessionMax)
 		}

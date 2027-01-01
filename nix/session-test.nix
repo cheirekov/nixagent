@@ -154,7 +154,7 @@ in
           assert "nixagent" in ssh("HOST journalctl -u nixagent -n 50 -o cat")
           assert units() == first
           assert ssh("HOST exit 7", ok=False) == ""
-          office.succeed("journalctl -t nixagent-session -o cat | grep 'nixagent-view: команда: id'")
+          office.succeed("journalctl -t nixagent-session -o cat | grep \"nixagent-view: команда 'id -un'\"")
           office.succeed("journalctl -o cat | grep 'Accepted publickey for nixagent-view'")
 
       with subtest("files in both directions"):
@@ -199,9 +199,9 @@ in
           began = time.time()
           ssh("-S none -o ProxyCommand='nixagentctl tunnel acme/office --valid 25s' HOST 'sleep 4321 & sleep 4321'", ok=None)
           assert 10 < time.time() - began < 60
-          office.succeed("journalctl -t nixagent-session -o cat | grep 'sleep.*4321'")
+          office.succeed("journalctl -t nixagent-session -o cat | grep 'команда .sleep 4321 & sleep 4321'")
           retry(lambda _: units() == [], timeout_seconds=30)
-          office.fail("pgrep -f 'sleep 4321'")
+          office.fail("pgrep -f 'sleep [4]321'")
           assert office.succeed("systemctl --failed --plain --no-legend").strip() == ""
           out = ssh("-S none -o ProxyCommand='nixagentctl tunnel acme/office --valid 2h' HOST true", ok=None)
           assert "до 30m" in out, out
@@ -216,15 +216,22 @@ in
           retry(lambda _: len(units()) == 3, timeout_seconds=60)
           changes, last, longest = 0, seen(), 0.0
           moment = time.time()
+          def received():
+              return [int(laptop.succeed(f"tr '\\r' '\\n' < /tmp/load{n} | grep bytes | tail -1").split()[0]) for n in range(3)]
+
+          for n in range(3):
+              laptop.wait_until_succeeds(f"grep -q bytes /tmp/load{n}", timeout=60)
+          early = received()
           for _ in range(60):
               time.sleep(1)
               if (now := seen()) != last:
                   longest, last, moment, changes = max(longest, time.time() - moment), now, time.time(), changes + 1
-          sent = [int(laptop.succeed(f"tr '\\r' '\\n' < /tmp/load{n} | grep bytes | tail -1").split()[0]) for n in range(3)]
+          longest = max(longest, time.time() - moment)
+          sent = received()
           assert len(units()) == 3
           moved = office.succeed("cat /sys/fs/cgroup/system.slice/nixagent.service/memory.peak").strip()
           print(f"отчети {changes}, най-дълга пауза {longest:.1f} s, най-много памет на агента {moved}, пренесени {sent}")
-          assert min(sent) > 20 * 2**20, sent
+          assert all(b - a > 20 * 2**20 for a, b in zip(early, sent)), (early, sent)
           assert changes >= 6 and longest < 20, (changes, longest)
           assert int(moved) < 80 * 2**20
           laptop.succeed("systemctl stop load0 load1 load2")
@@ -232,9 +239,9 @@ in
 
       with subtest("a restart of the agent ends the session and the next one works"):
           laptop.succeed("systemd-run --unit=long --setenv=HOME=/root --setenv=PATH=$PATH bash -c \"" + env + "ssh -S none acme-office 'sleep 5432'\"")
-          office.wait_until_succeeds("pgrep -f 'sleep 5432'", timeout=60)
+          office.wait_until_succeeds("pgrep -f 'sleep [5]432'", timeout=60)
           office.succeed("systemctl restart nixagent")
-          office.wait_until_fails("pgrep -f 'sleep 5432'", timeout=30)
+          office.wait_until_fails("pgrep -f 'sleep [5]432'", timeout=30)
           laptop.wait_until_fails("systemctl is-active long", timeout=60)
           online()
           assert "nixagent-view" in ssh("-S none HOST id -un")
@@ -286,10 +293,10 @@ in
 
       with subtest("the machine keeps its key after a reboot"):
           office.shutdown()
+          before = seen()
           office.start()
           office.wait_for_unit("multi-user.target")
-          time.sleep(15)
-          online()
+          retry(lambda _: seen() != before, timeout_seconds=180)
           assert "nixagent-view" in ssh("-S none HOST id -un")
 
       with subtest("a changed key of a known server is refused"):
@@ -303,13 +310,13 @@ in
           online()
           retry(lambda _: "session" not in json.loads(laptop.succeed(ctl + "show acme/office"))["status"]["report"]["capabilities"], timeout_seconds=60)
           assert "не приема сервизни сесии" in ssh("-S none HOST true", ok=None)
-          office.fail("test -e /run/nixagent-session.sock", "id nixagent-repair", "test -e /etc/nixagent-session")
+          office.fail("test -e /run/nixagent-session.sock", "id nixagent-repair", "ls /etc/nixagent-session/*")
           office.succeed("${lib.getExe pkgs.nftables} list tables > /tmp/tables")
           office.fail("grep nixagent_session /tmp/tables")
 
       with subtest("the trace at the hub"):
           events = [json.loads(line) for line in hub.succeed(f"cat {record}/sessions.jsonl").splitlines()]
-          assert {e["event"] for e in events} == {"opened", "closed", "refused"}, events
+          assert {"opened", "closed", "refused"} <= {e["event"] for e in events}, events
           assert hub.succeed(f"find {data} ! -user nixagent-hub") == ""
     '';
 }

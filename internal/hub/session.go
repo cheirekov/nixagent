@@ -241,7 +241,7 @@ func (s *Server) await(ctx context.Context, raw net.Conn) {
 		}
 	}
 	if machine.key == nil {
-		s.Store.abandon(h.id, h.order, reason)
+		s.Store.abandon(h.id, h.order, "refused", reason)
 		_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		say(c, sessionLine{Error: reason})
 		return
@@ -335,12 +335,12 @@ func (s Store) logSession(id sessionID, e sessionEvent) {
 
 // abandon answers an order that no machine will carry out. An answer that the
 // machine has already given stays.
-func (s Store) abandon(id sessionID, order, reason string) {
+func (s Store) abandon(id sessionID, order, event, reason string) {
 	var t proto.Task
 	if files.ReadJSON(s.machine(id.machine, "orders", seqFile(id.seq)), &t) != nil || payloadHash(t.Order) != order {
 		return // This order was never stored. Its number may belong to another one.
 	}
-	s.logSession(id, sessionEvent{Event: "refused", Reason: reason})
+	s.logSession(id, sessionEvent{Event: event, Reason: reason})
 	if _, err := s.Result(id.machine, id.seq); err == nil {
 		return
 	}
@@ -387,7 +387,7 @@ func (s Store) closeSessions() error {
 		}
 		for _, t := range tasks {
 			if isSession(t) {
-				s.abandon(sessionID{m.ID, t.Seq}, payloadHash(t.Order), "прекъсната от рестарт на управлението")
+				s.abandon(sessionID{m.ID, t.Seq}, payloadHash(t.Order), "interrupted", "прекъсната от рестарт на управлението")
 			}
 		}
 	}
