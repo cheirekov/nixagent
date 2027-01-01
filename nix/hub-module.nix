@@ -116,11 +116,11 @@ in
         key: ''restrict,command="${registry}" ${key}''
       ) cfg.authorizedKeys;
     };
-    # The same for a key that another module or file gives to this user.
+    # The same for a key that another module or file gives to this user. How one
+    # logs in stays as strict as the server asks. The user has no password.
     services.openssh.extraConfig = lib.mkAfter ''
       Match User nixagent-hub
         ForceCommand ${registry}
-        AuthenticationMethods publickey
         DisableForwarding yes
         PermitTTY no
         PermitUserRC no

@@ -129,7 +129,8 @@ in
             assert status == 255 and "Permission denied" in out
 
     code = laptop.succeed(ctl + "join-code --tenant acme").strip()
-    office.succeed(f"umask 077; echo {code} > /var/lib/nixagent-join-code", "systemctl restart nixagent-join")
+    # Unlike succeed, this does not write the code into the log of the test.
+    assert office.execute(f"umask 077; echo {code} > /var/lib/nixagent-join-code && systemctl restart nixagent-join")[0] == 0
 
     def waiting():
         return json.loads(laptop.succeed(ctl + "pending --json"))

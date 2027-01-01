@@ -365,6 +365,7 @@ nixagentctl relay install --as linux --host meet.example.com --network acme-net
 Директорията на сървъра трябва да е празна.
 
 ```sh
+set -o pipefail
 nixagentctl init --addr 127.0.0.1:17443,hub.example.com:7443 &&
   nixagentctl network --peers tcp://relay.example.com:44556 &&
   tar -C ~/.local/share/nixagent -c . |
