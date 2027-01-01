@@ -54,6 +54,8 @@ in
       {
         imports = [ self.nixosModules.default ];
         environment.systemPackages = [ pkgs.curl ];
+        # The other tests use iptables.
+        networking.nftables.enable = true;
         services.nixagent = {
           enable = true;
           interval = 5;
@@ -67,8 +69,6 @@ in
             enable = true;
             viewKeys = [ keys.snakeOilPublicKey ];
             repairKeys = [ keys.snakeOilEd25519PublicKey ];
-            # There is no security key in a virtual machine.
-            requireTouch = false;
             allowedAddresses = [ "${nodes.lan.networking.primaryIPAddress}:8080" ];
           };
         };
@@ -190,6 +190,28 @@ in
       with subtest("the repair key has sudo and never shares a connection"):
           assert "root" in ssh("HOST sudo -n id -un", host="acme-office-repair")
           retry(lambda _: units() == [], timeout_seconds=30)
+
+      with subtest("the firewall of the machine keeps the limits of a session"):
+          ssh("HOST true")
+          first = units()
+          first_pid = office.succeed(f"systemctl show -P MainPID {first[0].split()[0]}").strip()
+          office.succeed("systemctl reload nftables")
+          assert "allowed" in ssh(f"HOST curl -sS -m 10 http://{there}:8080/")
+          ssh(f"HOST curl -sS -m 10 http://{there}:8081/", ok=False)
+          assert units() == first
+          # A restart removes all rules for a moment, so the session ends. systemd
+          # starts its unit again, but without a connection, and sshd leaves at once.
+          logins = "journalctl -o cat | grep -c 'Accepted publickey for nixagent-view'"
+          before = office.succeed(logins)
+          office.succeed("systemctl restart nftables")
+          office.fail(f"kill -0 {first_pid}")
+          retry(lambda _: units() == [], timeout_seconds=30)
+          print(office.succeed("journalctl -u 'nixagent-session@*' -n 30 -o short-monotonic"))
+          assert office.succeed(logins) == before
+          assert office.succeed("systemctl --failed --plain --no-legend").strip() == ""
+          quiet()
+          ssh(f"HOST curl -sS -m 10 http://{there}:8081/", ok=False)
+          quiet()
 
       with subtest("the operator key alone does not log in"):
           out = ssh("-S none -o IdentityFile=none -o IdentityFile=/root/.ssh/stranger -F /root/.ssh/strange HOST true", ok=None) if laptop.execute("grep -v IdentityFile /root/.ssh/config > /root/.ssh/strange")[0] == 0 else ""

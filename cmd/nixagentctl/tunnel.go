@@ -118,7 +118,8 @@ func word(s string) string {
 }
 
 // sshConfig prints what ssh needs. The two names differ in one more thing: a
-// shared connection would let any process here use the repair key without a touch.
+// shared connection would let any process here make repairs after the hardware key
+// is pulled out.
 func (a app) sshConfig(name string, given []string, accept bool, out io.Writer) error {
 	m, err := a.store.Find(name)
 	if err != nil {

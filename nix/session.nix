@@ -127,13 +127,13 @@ in
     repairKeys = lib.mkOption {
       type = lib.types.listOf publicKey;
       default = [ ];
-      example = [ "sk-ssh-ed25519@openssh.com AAAA... repair@yubikey" ];
-      description = "Public SSH keys for the user nixagent-repair, who has sudo without a password.";
+      example = [ "ssh-ed25519 AAAA... repair@yubikey" ];
+      description = "Public SSH keys for the user nixagent-repair, who has sudo without a password. Keep the private part on a hardware key.";
     };
     requireTouch = lib.mkOption {
       type = lib.types.bool;
-      default = true;
-      description = "Accept only security keys (sk-) as repairKeys. Only with them can the machine itself check that a person has touched the key. With other keys the touch depends on how the key was set up.";
+      default = false;
+      description = "Accept only security keys (sk-) as repairKeys, with which the machine itself checks that a person has touched the key for every session. This needs somebody beside the key, so leave it off when the administrator works from a distance.";
     };
     allowedAddresses = lib.mkOption {
       type = lib.types.listOf (
@@ -161,7 +161,7 @@ in
       }
       {
         assertion = !cfg.requireTouch || lib.all (lib.hasPrefix "sk-") cfg.repairKeys;
-        message = "services.nixagent.session.repairKeys accepts only security keys (sk-...), because only they prove a touch. Set requireTouch = false to accept other keys.";
+        message = "services.nixagent.session.requireTouch accepts only security keys (sk-...) as repairKeys, because only they prove a touch.";
       }
       {
         # The comment is not a part of the key.
@@ -171,6 +171,14 @@ in
       {
         assertion = cfg.repairKeys == [ ] || config.security.sudo.enable || config.security.sudo-rs.enable;
         message = "services.nixagent.session.repairKeys needs sudo.";
+      }
+      {
+        # A reload would remove the table for a moment while a session runs.
+        assertion =
+          cfg.viewKeys == [ ]
+          || !config.networking.nftables.enable
+          || !config.networking.nftables.flushRuleset;
+        message = "services.nixagent.session.viewKeys needs networking.nftables.flushRuleset = false, because a reload of the firewall would remove the limits of an open session.";
       }
     ];
 
